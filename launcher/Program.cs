@@ -22,10 +22,10 @@ namespace ProjectBeaches
 {
     public class GameEntry
     {
-        // Identity & Target (exclusive per game)
-        public string Id = "gta6";
-        public string Name = "PROJECT BEACHES";
-        public string Subtitle = "GRAND THEFT AUTO VI · XBOX SERIES X";
+        // Identity & Target (exclusive per profile)
+        public string Id = "default";
+        public string Name = "Select Executable";
+        public string Subtitle = "NATIVE D3D12 COMPATIBILITY LAYER";
         public string ExePath = "";
         public string BackgroundPath = "";
         public string LogoPath = "";
@@ -113,7 +113,7 @@ namespace ProjectBeaches
 
     public class LauncherStore
     {
-        public string SelectedId = "gta6";
+        public string SelectedId = "default";
         public List<GameEntry> Games = new List<GameEntry>();
     }
 
@@ -187,11 +187,11 @@ namespace ProjectBeaches
 
         private static string GetDefaultCacheDir(GameEntry g)
         {
-            if (string.Equals(g.Id, "gta6", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(g.Id, "default", StringComparison.OrdinalIgnoreCase))
             {
                 return Path.Combine(ConfigDir, "cache");
             }
-            string safe = Regex.Replace(g.Id ?? "game", @"[^A-Za-z0-9._-]", "_");
+            string safe = Regex.Replace(g.Id ?? "profile", @"[^A-Za-z0-9._-]", "_");
             return Path.Combine(ConfigDir, "cache", safe);
         }
 
@@ -202,23 +202,23 @@ namespace ProjectBeaches
 
         private static string GetGameDataDir(GameEntry g)
         {
-            string safe = Regex.Replace(g.Id ?? "game", @"[^A-Za-z0-9._-]", "_");
+            string safe = Regex.Replace(g.Id ?? "profile", @"[^A-Za-z0-9._-]", "_");
             return Path.Combine(ConfigDir, "data", safe);
         }
 
         private static string GetGameLogPath(GameEntry g)
         {
-            if (string.Equals(g.Id, "gta6", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(g.Id, "default", StringComparison.OrdinalIgnoreCase))
             {
                 return Path.Combine(ConfigDir, "logs", "runtime-latest.log");
             }
-            string safe = Regex.Replace(g.Id ?? "game", @"[^A-Za-z0-9._-]", "_");
+            string safe = Regex.Replace(g.Id ?? "profile", @"[^A-Za-z0-9._-]", "_");
             return Path.Combine(ConfigDir, "logs", safe + "-latest.log");
         }
 
         private static string GetGameMemCsvPath(GameEntry g)
         {
-            string safe = Regex.Replace(g.Id ?? "game", @"[^A-Za-z0-9._-]", "_");
+            string safe = Regex.Replace(g.Id ?? "profile", @"[^A-Za-z0-9._-]", "_");
             return Path.Combine(ConfigDir, "logs", safe + "-mem-profile.csv");
         }
 
@@ -227,19 +227,6 @@ namespace ProjectBeaches
             string cur = AppBaseDir;
             for (int i = 0; i < 6 && !string.IsNullOrEmpty(cur); i++)
             {
-                string toml = Path.Combine(cur, "victory.toml");
-                if (File.Exists(toml))
-                {
-                    foreach (var line in File.ReadAllLines(toml))
-                    {
-                        var m = Regex.Match(line, @"^\s*game_dir\s*=\s*['""]([^'""]+)['""]");
-                        if (m.Success)
-                        {
-                            string cand = Path.Combine(m.Groups[1].Value, "game_scarlett_master.exe");
-                            if (File.Exists(cand)) return cand;
-                        }
-                    }
-                }
                 string gamePathTxt = Path.Combine(cur, "target", "release", "game-path.txt");
                 if (File.Exists(gamePathTxt))
                 {
@@ -249,18 +236,17 @@ namespace ProjectBeaches
                 var parent = Directory.GetParent(cur);
                 cur = parent != null ? parent.FullName : null;
             }
-            string fallback = @"C:\Games\GTA6.Xbox.v1.0.2.1-CYBERLEEK\game_scarlett_master.exe";
-            return File.Exists(fallback) ? fallback : "";
+            return "";
         }
 
-        private static GameEntry CreateDefaultGtaEntry()
+        private static GameEntry CreateDefaultEntry()
         {
             string exe = DetectDefaultGameExe();
             var g = new GameEntry
             {
-                Id = "gta6",
-                Name = !string.IsNullOrEmpty(exe) ? Path.GetFileName(exe) : "game_scarlett_master.exe",
-                Subtitle = "GRAND THEFT AUTO VI · XBOX SERIES X",
+                Id = "default",
+                Name = !string.IsNullOrEmpty(exe) ? Path.GetFileName(exe) : "Select Executable",
+                Subtitle = "NATIVE D3D12 COMPATIBILITY LAYER",
                 ExePath = exe,
                 ConsoleProfile = "series-x"
             };
@@ -273,8 +259,9 @@ namespace ProjectBeaches
             if (string.IsNullOrWhiteSpace(name)) return true;
             string n = name.Trim();
             if (string.Equals(n, "PROJECT BEACHES", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(n, "XBOX SERIES GAME", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(n, "XBOX SERIES X GAME", StringComparison.OrdinalIgnoreCase))
+                string.Equals(n, "SELECT EXECUTABLE", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n, "TARGET APPLICATION", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(n, "COMPATIBILITY PROFILE", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -292,12 +279,18 @@ namespace ProjectBeaches
 
         private static void NormalizeGame(GameEntry g)
         {
-            if (string.IsNullOrWhiteSpace(g.Id)) g.Id = "game-" + DateTime.UtcNow.Ticks;
+            if (string.IsNullOrWhiteSpace(g.Id))
+            {
+                g.Id = "default";
+            }
             if (IsDefaultPlaceholderName(g.Name, null))
             {
-                g.Name = !string.IsNullOrEmpty(g.ExePath) ? Path.GetFileName(g.ExePath) : "XBOX SERIES GAME";
+                g.Name = !string.IsNullOrEmpty(g.ExePath) ? Path.GetFileName(g.ExePath) : "Select Executable";
             }
-            if (string.IsNullOrWhiteSpace(g.Subtitle)) g.Subtitle = "XBOX SERIES · NATIVE D3D12";
+            if (string.IsNullOrWhiteSpace(g.Subtitle))
+            {
+                g.Subtitle = "NATIVE D3D12 COMPATIBILITY LAYER";
+            }
             if (string.IsNullOrWhiteSpace(g.CacheDir)) g.CacheDir = GetDefaultCacheDir(g);
             if (!string.IsNullOrWhiteSpace(g.Preset))
             {
@@ -358,8 +351,8 @@ namespace ProjectBeaches
 
             if (Store.Games.Count == 0)
             {
-                Store.Games.Add(CreateDefaultGtaEntry());
-                Store.SelectedId = "gta6";
+                Store.Games.Add(CreateDefaultEntry());
+                Store.SelectedId = "default";
             }
             else if (string.IsNullOrEmpty(Store.Games[0].ExePath))
             {
@@ -741,12 +734,12 @@ namespace ProjectBeaches
                 <DockPanel LastChildFill='False' Margin='0,14,0,14'>
                     <StackPanel DockPanel.Dock='Top' HorizontalAlignment='Center'>
                         <StackPanel x:Name='RailGamesPanel'/>
-                        <Button x:Name='BtnAddGameRail' Style='{StaticResource RailIconBtn}' Content='+' FontSize='22' ToolTip='Add Xbox Series game profile' Margin='0,6,0,0'/>
+                        <Button x:Name='BtnAddGameRail' Style='{StaticResource RailIconBtn}' Content='+' FontSize='22' ToolTip='Add target executable profile' Margin='0,6,0,0'/>
                     </StackPanel>
                     <StackPanel DockPanel.Dock='Bottom' HorizontalAlignment='Center'>
-                        <Button x:Name='BtnLocateRail' Style='{StaticResource RailIconBtn}' Content='📁' FontSize='15' ToolTip='Locate active game executable' Margin='0,0,0,8'/>
-                        <Button x:Name='BtnSettingsRail' Style='{StaticResource RailIconBtn}' Content='⚙' FontSize='16' ToolTip='Exclusive settings for active game' Margin='0,0,0,8'/>
-                        <Button x:Name='BtnLogsRail' Style='{StaticResource RailIconBtn}' Content='≡' FontSize='18' ToolTip='Active game runtime log'/>
+                        <Button x:Name='BtnLocateRail' Style='{StaticResource RailIconBtn}' Content='📁' FontSize='15' ToolTip='Locate target executable' Margin='0,0,0,8'/>
+                        <Button x:Name='BtnSettingsRail' Style='{StaticResource RailIconBtn}' Content='⚙' FontSize='16' ToolTip='Exclusive settings for active profile' Margin='0,0,0,8'/>
+                        <Button x:Name='BtnLogsRail' Style='{StaticResource RailIconBtn}' Content='≡' FontSize='18' ToolTip='Active profile runtime log'/>
                     </StackPanel>
                 </DockPanel>
             </Border>
@@ -757,10 +750,10 @@ namespace ProjectBeaches
                     <StackPanel VerticalAlignment='Top' HorizontalAlignment='Left'>
                         <Image x:Name='ImgGameLogo' MaxHeight='115' MaxWidth='380' Stretch='Uniform' HorizontalAlignment='Left' Visibility='Collapsed'/>
                         <StackPanel x:Name='PanelTitleText'>
-                            <TextBlock x:Name='TxtGameSubtitle' Text='XBOX SERIES X · NATIVE D3D12' FontFamily='{StaticResource MonoFont}' FontSize='11' Foreground='#00E5A3'/>
+                            <TextBlock x:Name='TxtGameSubtitle' Text='NATIVE D3D12 COMPATIBILITY LAYER' FontFamily='{StaticResource MonoFont}' FontSize='11' Foreground='#00E5A3'/>
                             <StackPanel Orientation='Horizontal' VerticalAlignment='Center' Margin='0,2,0,0'>
-                                <TextBlock x:Name='TxtGameTitle' Text='game_scarlett_master.exe' FontFamily='{StaticResource DisplayFont}' FontWeight='Bold' FontSize='40' Foreground='#F4F7FC'/>
-                                <Button x:Name='BtnRenameHome' Style='{StaticResource GlassBtn}' Height='28' Padding='10,0' Content='RENAME' FontSize='10.5' Margin='14,4,0,0' VerticalAlignment='Center' ToolTip='Rename this game in the launcher'/>
+                                <TextBlock x:Name='TxtGameTitle' Text='Select Executable' FontFamily='{StaticResource DisplayFont}' FontWeight='Bold' FontSize='40' Foreground='#F4F7FC'/>
+                                <Button x:Name='BtnRenameHome' Style='{StaticResource GlassBtn}' Height='28' Padding='10,0' Content='RENAME' FontSize='10.5' Margin='14,4,0,0' VerticalAlignment='Center' ToolTip='Rename this profile in the launcher'/>
                             </StackPanel>
                             <StackPanel x:Name='PanelInlineRename' Orientation='Horizontal' Visibility='Collapsed' Margin='0,4,0,2'>
                                 <TextBox x:Name='TxtInlineRename' Style='{StaticResource DarkTextBox}' Width='340' Height='36' FontSize='15' FontWeight='SemiBold'/>
@@ -769,13 +762,13 @@ namespace ProjectBeaches
                             </StackPanel>
                         </StackPanel>
                         <Border Background='#99101622' BorderBrush='#384664' BorderThickness='1' CornerRadius='8' Padding='10,5' Margin='0,8,0,0' HorizontalAlignment='Left'>
-                            <TextBlock x:Name='TxtExeBadge' Text='EXE: game_scarlett_master.exe' FontFamily='{StaticResource MonoFont}' FontSize='11.5' Foreground='#DCE6F8'/>
+                            <TextBlock x:Name='TxtExeBadge' Text='EXE TO EXECUTE: None selected' FontFamily='{StaticResource MonoFont}' FontSize='11.5' Foreground='#DCE6F8'/>
                         </Border>
                     </StackPanel>
 
                     <StackPanel Orientation='Horizontal' VerticalAlignment='Bottom' HorizontalAlignment='Left'>
-                        <Button x:Name='BtnLocateHome' Style='{StaticResource GlassBtn}' Height='38' Padding='14,0' Content='LOCATE GAME' FontSize='12' Margin='0,0,10,0'/>
-                        <Button x:Name='BtnCustomizeHome' Style='{StaticResource GlassBtn}' Height='38' Padding='14,0' Content='GAME SETTINGS' FontSize='12' Margin='0,0,10,0'/>
+                        <Button x:Name='BtnLocateHome' Style='{StaticResource GlassBtn}' Height='38' Padding='14,0' Content='LOCATE EXE' FontSize='12' Margin='0,0,10,0'/>
+                        <Button x:Name='BtnCustomizeHome' Style='{StaticResource GlassBtn}' Height='38' Padding='14,0' Content='PROFILE SETTINGS' FontSize='12' Margin='0,0,10,0'/>
                         <Button x:Name='BtnWarmHome' Style='{StaticResource GlassBtn}' Height='38' Padding='14,0' Content='WARM SHADERS' FontSize='12'/>
                     </StackPanel>
 
@@ -1199,15 +1192,15 @@ namespace ProjectBeaches
                     </ScrollViewer>
                 </Grid>
 
-                <!-- ADD GAME PAGE -->
+                <!-- ADD PROFILE PAGE -->
                 <Grid x:Name='PageAddGame' Visibility='Collapsed' Background='#ED0D1119'>
                     <Border MaxWidth='620' VerticalAlignment='Center' Background='#131824' BorderBrush='#2A344B' BorderThickness='1' CornerRadius='14' Padding='28'>
                         <StackPanel>
-                            <TextBlock Text='ADD XBOX SERIES GAME PROFILE' FontFamily='{StaticResource DisplayFont}' FontWeight='Bold' FontSize='24' Foreground='#F4F7FC'/>
-                            <TextBlock Text='Creates a new isolated game profile with its own exclusive graphics, memory, runtime, cache, and log configuration.'
+                            <TextBlock Text='ADD APPLICATION PROFILE' FontFamily='{StaticResource DisplayFont}' FontWeight='Bold' FontSize='24' Foreground='#F4F7FC'/>
+                            <TextBlock Text='Creates an isolated compatibility profile with its own exclusive graphics, memory, runtime, cache, and log configuration.'
                                        FontFamily='{StaticResource BodyFont}' FontSize='12.5' Foreground='#8F9CB5' Margin='0,4,0,18' TextWrapping='Wrap'/>
 
-                            <TextBlock Style='{StaticResource FieldLabel}' Text='GAME NAME'/>
+                            <TextBlock Style='{StaticResource FieldLabel}' Text='PROFILE NAME'/>
                             <TextBox x:Name='TxtAddName' Style='{StaticResource DarkTextBox}' Margin='0,0,0,12'/>
 
                             <Grid Margin='0,0,0,12'>
@@ -1221,12 +1214,12 @@ namespace ProjectBeaches
                                     <TextBox x:Name='TxtAddSubtitle' Style='{StaticResource DarkTextBox}'/>
                                 </StackPanel>
                                 <StackPanel Grid.Column='2'>
-                                    <TextBlock Style='{StaticResource FieldLabel}' Text='CONSOLE'/>
+                                    <TextBlock Style='{StaticResource FieldLabel}' Text='TARGET HARDWARE'/>
                                     <ComboBox x:Name='CbAddConsole' Style='{StaticResource DarkCombo}'/>
                                 </StackPanel>
                             </Grid>
 
-                            <TextBlock Style='{StaticResource FieldLabel}' Text='GAME EXECUTABLE (.EXE)'/>
+                            <TextBlock Style='{StaticResource FieldLabel}' Text='TARGET EXECUTABLE (.EXE)'/>
                             <Grid Margin='0,0,0,12'>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width='*'/>
@@ -1432,7 +1425,7 @@ namespace ProjectBeaches
             ((Button)win.FindName("BtnAddGameRail")).Click += (s, e) =>
             {
                 TxtAddName.Text = "";
-                TxtAddSubtitle.Text = "XBOX SERIES X · NATIVE D3D12";
+                TxtAddSubtitle.Text = "NATIVE D3D12 COMPATIBILITY LAYER";
                 TxtAddExe.Text = "";
                 TxtAddBg.Text = "";
                 TxtAddLogo.Text = "";
@@ -1595,13 +1588,13 @@ namespace ProjectBeaches
                 string exe = TxtAddExe.Text.Trim();
                 if (string.IsNullOrEmpty(exe) || !File.Exists(exe))
                 {
-                    MessageBox.Show("Please locate a valid Xbox Series game executable (.exe).", "Add Game", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    MessageBox.Show("Please locate a valid target executable (.exe).", "Add Profile", MessageBoxButton.OK, MessageBoxImage.Warning);
                     return;
                 }
                 string name = string.IsNullOrWhiteSpace(TxtAddName.Text) ? Path.GetFileName(exe) : TxtAddName.Text.Trim();
                 string console = CbAddConsole.SelectedItem != null ? CbAddConsole.SelectedItem.ToString() : "series-x";
                 string sub = string.IsNullOrWhiteSpace(TxtAddSubtitle.Text)
-                    ? (console.ToUpperInvariant() + " · NATIVE D3D12")
+                    ? "NATIVE D3D12 COMPATIBILITY LAYER"
                     : TxtAddSubtitle.Text.Trim();
                 var entry = new GameEntry
                 {
@@ -1747,21 +1740,21 @@ namespace ProjectBeaches
             }
 
             bool hasExe = !string.IsNullOrEmpty(g.ExePath) && File.Exists(g.ExePath);
-            BtnLocateHome.Content = hasExe ? "LOCATE GAME" : "LOCATE GAME (!)";
+            BtnLocateHome.Content = hasExe ? "LOCATE EXE" : "LOCATE EXE (!)";
             string shaderDir = Path.Combine(GetEffectiveCacheDir(g), "shaders");
             int shaderDirs = Directory.Exists(shaderDir) ? Directory.GetDirectories(shaderDir).Length : 0;
             TxtHomeStatus.Text = hasExe
                 ? string.Format("Ready · {0} · DLSS {1} · Cache {2} ({3} dirs)",
                     g.OutputRes, g.DlssMode, shaderDirs >= 200 ? "Warm" : "Cold", shaderDirs)
-                : "Game executable not set — click Locate Game";
+                : "Target executable not set — click Locate Exe";
         }
 
         private static bool PickExe(TextBox target)
         {
             var dlg = new OpenFileDialog
             {
-                Title = "Locate Xbox Series Game Executable",
-                Filter = "Game Executable (*.exe)|*.exe|All Files (*.*)|*.*"
+                Title = "Locate Target Executable",
+                Filter = "Executable (*.exe)|*.exe|All Files (*.*)|*.*"
             };
             if (dlg.ShowDialog() == true)
             {
@@ -1786,8 +1779,8 @@ namespace ProjectBeaches
             var g = ActiveGame();
             var dlg = new OpenFileDialog
             {
-                Title = "Locate Xbox Series Game Executable (" + g.Name + ")",
-                Filter = "Game Executable (*.exe)|*.exe|All Files (*.*)|*.*"
+                Title = "Locate Target Executable (" + g.Name + ")",
+                Filter = "Executable (*.exe)|*.exe|All Files (*.*)|*.*"
             };
             if (!string.IsNullOrEmpty(g.ExePath))
             {

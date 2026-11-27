@@ -1,289 +1,119 @@
-# VIctory fork for AMD Radeon (work in progress)
+# Project Beaches
 
-This is a fork of [VIctory](https://github.com/Marvisak/VIctory) by Marvisak
-and its contributors. It follows upstream `main` up to `8e79c80` (2026-11-24),
-carries a number of upstream pull requests, and adds fixes found while running
-the game's world on one AMD card.
+**Project Beaches** is an NVIDIA Blackwell + Dual-Memory (`32 GB DDR5` / `16 GB GDDR7`) Xbox Series translation runtime fork ([COLDATNIGHT-79/Project-Beaches](https://github.com/COLDATNIGHT-79/Project-Beaches)) built on [DexNom/VIctory](https://github.com/DexNom/VIctory) with ambient lighting, reflection clamping, depth AO, and sky tracking from [Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD), targeting playable **1080p** with optional DLSS & Frame Generation.
 
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's
-developer or publisher.
-
-## State of this fork (2026-11-25)
-
-**Not playable yet: 3 to 5 frames per second.** Tested on one machine only:
-Windows 11, AMD Radeon RX 9070 XT 16 GB, Ryzen 7 9800X3D, 64 GB RAM, Series X
-profile. Nothing here has been run on an NVIDIA or Intel card.
-
-| What | State on that machine |
-|------|-----------------------|
-| Boot, menus | work, 30 fps (as upstream) |
-| The world | renders lit, with textures, people, vehicles, vegetation, water and sky |
-| Saves | load and store |
-| Frame rate in the world | 3 to 5 fps (4.4 to 4.9 standing still in a heavy scene, about 3 while driving) |
-| Light in shadow | a constant: the game's ray-traced indirect light does not run, so shaded places are flat and rather dark |
-| Distant trees | drawn |
-| Vehicles in motion | whole (they lost and stretched parts until the copies of title memory saw writes through every view of a page) |
-| In-game phone | **broken**: with the phone out the world is unlit (black) and the phone is an empty outline |
-| Memory | about 22 GB of RAM and more video memory than a 16 GB card has |
-
-A driver timeout (Windows resets the display driver, every monitor goes black
-for a moment) happened once in the session this was written in. Expect it.
-
-### What this fork changes over upstream
-
-Picture:
-- The world's indirect diffuse light is replaced by a constant while the ray
-  passes do not run. What the game's resolve pass left instead was bright
-  magenta on leaves, cloth and paper, and blocks of colours indoors
-  (`VICTORY_AMBIENT=<level>`, 0.6 by default; `off` keeps the game's output).
-- In pixel shaders every read of another pixel of the same 2x2 quad goes
-  through quad reads, helper pixels included. Wave reads return 0 from helper
-  pixels on AMD, which showed as lines along every triangle on car paint,
-  glass and skin. Upstream does this after discards only.
-- A helper pixel's `v_readfirstlane` reads its own value (upstream `0601955`).
-- Twice the dynamic descriptor slots, so the tables of heavy frames fit.
-- Depth and stencil twins for depth textures written by compute, screen
-  passes with pipeline workers of their own, textures told apart by the mips
-  their memory really holds, and other fixes listed in the history.
-
-Speed:
-- The clamps of a run of indirect draws are recorded in a list before the
-  list that draws, and run one after another (`VICTORY_HOIST_CLAMPS`, 7 by
-  default, 0 for each before its draw): 225 to about 80 ms of GPU time per
-  frame in a scene of 9,000 draws.
-- Shader cache entries of another build can be reused
-  (`VICTORY_SHADER_BUILD_OF=<executable>`, diagnostics).
-
-Memory the title shows at several addresses:
-- Every view of a guarded physical page is guarded with it, so a write of
-  the title's through another address is seen (the idea of victory-fork
-  #115 and victory-amd, written anew here); blocks the kernel is about to
-  write stay writable for two seconds. Before this, parts of moving
-  vehicles were left behind; the distant trees' quads that crossed the
-  screen have not come back since either (cause not proven).
-
-AMD:
-- Shaders that crash or never leave the AMD driver's compiler cost only
-  their pipeline, not the run.
-- Buffer element counts come from the host's own table, not a size query the
-  driver's compiler crashes on.
-
-Diagnostics (diagnostics builds): `VICTORY_SHADER_PATCH` changes one word of a
-shader's machine code before translation, `VICTORY_SHADER_SWAP` replaces
-shader containers by files, `VICTORY_ALWAYS_COPY=1` refreshes every copy of
-title memory each frame, `VICTORY_GPU_TIMING=1` logs GPU time per pipeline.
-Each is described in a comment where it is read.
-
-### How it is run here
-
-A diagnostics build (`cargo build --profile diag -p victory --features
-diagnostics`), with:
-
-```
-VICTORY_PRESENT_TARGET=1x1:1
-VICTORY_HAIR=1
-victory run <game_scarlett_master.exe> --execute --console series-x
-```
-
-The first launch after a build translates every shader and builds about
-2,500 pipelines; the loading screen can stay frozen, with sound, for minutes.
-
-### Known problems
-
-- With the in-game phone out the world is unlit (see the table).
-- The per-draw descriptor slots are few for the heaviest places: when they
-  run out, some draws of a frame are dropped.
-- Memory: the process commits about 33 GB after a quarter of an hour's
-  drive (the title's own 7 GB, 8 GB of textures on the card, copies of its
-  buffers, and the system's backing of video memory).
-- No ray-traced light; the constant that stands in for it is the same
-  everywhere.
-- Some compute programs do not translate (ray-tracing structure builders,
-  wind volumes, a few others) and their passes are dropped.
-- `crates/victory-shader/src/emit/lower.rs` is larger than the size limit of
-  `cargo xtask policy`; it is source code, not an asset.
-- Many changes are specific to this title and this GPU, and some are marked
-  `shortcut:` in the code where they approximate what the console does.
-
-### Credits
-
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
-  contributors is the base of everything here. Licensed GPL-3.0-or-later; so
-  is this fork. Upstream's history and the authors of the pull requests
-  carried here are kept in the commit history.
-- [fxceless/victory-fork](https://github.com/fxceless/victory-fork) and
-  [myokex/victory-amd](https://github.com/myokex/victory-amd) were read for
-  comparison; no code of theirs is in this fork.
-- [XCL](https://github.com/ivall/xcl) by ivall: its README was read; no code
-  of it is here.
-- This fork's changes were developed with
-  [Claude Code](https://claude.com/claude-code) and Gemini (Antigravity).
-
-Everything below this line is upstream VIctory's own README, unchanged; its
-status section describes upstream, not this fork.
+*(Scroll to [Project Beaches Architecture & Results](#project-beaches-architecture--results-2026-11-26) for hardware specs, methodology, launcher usage, and results.)*
 
 ---
 
-# VIctory
+# DexNom Runtime (Base)
 
-Runs Grand Theft Auto VI (Xbox Series X|S) natively on Windows, from files
-the user supplies.
+DexNom Runtime is a community fork of Marvisak's VIctory for Windows x64. It runs an Xbox Series executable from your own game installation and translates its GPU work for Direct3D 12. It builds on the Radeon runtime tested at `e061c69032b84ec6e2ec17340469cd689500dafd` and adds fixes for static sampler selection, wave64 lane masks and integer render targets. Game files, executables, saves and generated shader caches stay on your own computer.
 
-The title's x86-64 code runs unchanged inside our process; VIctory supplies
-the platform underneath it and converts the title's data, ahead of time where
-it can and on first use where it must (shaders). See
-[docs/architecture.md](docs/architecture.md).
+## Run it on your PC
 
-## Status (2026-11-23)
+1. Use 64-bit Windows and a current Direct3D 12 driver. The game uses mesh shaders and Shader Model 6.6. The Radeon gameplay results and known issues are listed below.
+2. Install Rust for Windows and Visual Studio Build Tools. In the Visual Studio installer, select **Desktop development with C++**, including the x64 MSVC toolset and a Windows 10 or 11 SDK. [Rust installer](https://rustup.rs/) · [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+3. Download this repository using **Code → Download ZIP**, extract the ZIP to a writable folder, and double-click **Setup.cmd**. Select the Series X game executable inside your own extracted game installation. Keep its accompanying files together. Setup downloads the pinned build dependencies, verifies the BCPack format tables, and compiles the three Windows programs locally. [Download source ZIP](https://github.com/DexNom/VIctory/archive/refs/heads/main.zip)
+4. Open **DexNom Runtime** from the Windows Start menu. Use a controller for the game's first-time setup. The launcher and your local data are in `%LOCALAPPDATA%\DexNom Runtime`. Saves are in `state`, shader caches in `cache`, and per-run diagnostics in `logs`. The file `logs\latest.txt` points to the latest game log.
 
-**Not playable yet.** The title boots, runs its menus at its own 30 fps and
-loads the world, where rendering fails.
-
-| Stage | State |
-|-------|-------|
-| Boot, first-boot screens (accessibility, language, settings, legal) | works, 30 fps |
-| Intro video with sound | works |
-| Start screen, profile and saves | works |
-| Loading into the world (about 50 s) | works |
-| The world (first mission's intro) | reached and runs with indirect draws; its title card renders, the scene after it is still dark; 0.5-1.8 s per frame |
-
-Tested on one machine: Windows 11, AMD RX 6700 XT.
-
-> **Warning.** Entering the world on a real GPU can currently hang it, and
-> Windows then resets the display driver (every monitor goes black for a
-> moment). To look further, use a diagnostics build with
-> `VICTORY_D3D12_WARP=1`, which renders on the software adapter.
-
-What each part does today and what it still needs:
-
-| Subsystem | Today | Needs |
-|-----------|-------|-------|
-| Loader | Runs the title's executable and its DLLs in our process; crash reports name the faulting code and are kept in `crashes.log` | – |
-| Runtime services | One signed-in offline user, licences, packages, saves that survive a kill at any step, text entry dialog | Speech is silent; the dialog and relaunch are untested live |
-| Network | Offline by design: the title cannot reach the network | – |
-| Files and streaming | Archives and streamed data read, zlib and BCPack decoded in parallel | Loading is limited by writes into title memory |
-| Input | XInput pads, keyboard, keyboard stand-in pad | Trigger rumble |
-| Audio | Menu, video and loading sound; XMA voices and Opus streams decode | Reverb is silent; Opus results unverified against the title |
-| GPU: menus | Draws, compute and presentation on host D3D12; only changed title memory is copied | Frame pacing drifts on one screen in release builds |
-| GPU: world | Mesh pipelines, shader-written buffers, descriptor lifetimes, indirect execution (arguments clamped), pipelines made by worker threads and kept on disk, depth bounds on supporting adapters (synthetic tests); occlusion, pipeline statistics and timestamp queries run on the host GPU | Most of the scene is still missing (untranslated shaders drop draws); frames take seconds; HDR and scaling are missing; console-only query types get stand-in results |
-| Shaders | Console GPU code recompiled to DXIL at first use, cached on disk. Menus: all. World: mesh 8,191 of 8,506, vertex/pixel 10,617 of 12,346, compute 1,643 of 2,539 | Merged geometry stages, the ray-tracing builder's shaders; some compute programs need a GPU with 64-lane waves |
-| Textures | Console tiled layouts and detiling for the modes the title uses | Render-target metadata planes |
-| Series S mode | Runs through the menus to the loading screen | The world, as above |
-
-In an offline scan of `shaders.rpf`, SM 6.6 texture atomics recovered
-520 shader translations. Specializing proven branch outcomes recovered
-another 108 by keeping descriptor words off paths that consume buffer data.
-Microsoft's DXIL validator accepted all 628 shaders. Game rendering with
-these shader changes still needs a Windows D3D12 run.
-
-## Getting started
-
-Requirements: Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with
-shader model 6.6 (and mesh shaders for the world), Rust (pinned in
-`rust-toolchain.toml`).
-
-The title also needs several GiB of available Windows commit at startup.
-Check **Committed** under **Task Manager → Performance → Memory**. If
-`crashes.log` reports Windows error 1455, close other applications or increase
-the Windows paging file size, then retry.
+To update, close the runtime, extract the new source ZIP, and run **Setup.cmd** again. It reuses the saved game path and the same save directory. To select a different installation, pass its executable path to Setup from PowerShell:
 
 ```powershell
-cargo xtask install-hooks                # asset-policy check on every commit
-copy victory.example.toml victory.toml   # then set your paths (outside the repo)
-cargo test --workspace                   # needs no game data
-cargo run -p victory -- config           # check your paths
+.\Setup.cmd -GamePath "D:\My Games\Series X\game_scarlett_master.exe"
 ```
 
-Run the title:
+To warm the shader cache, open `victory-warm.exe` in the installed runtime directory. The log lists translated and refused shaders. Graphics pipelines also depend on draw state encountered during play. If you see a missing `VCRUNTIME140.dll` error, install Microsoft's x64 redistributable. [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+
+For a manual build, run `.\Initialize-FormatTables.ps1`, then `cargo build --locked --release -p victory --features diagnostics --bins`. The release binaries are in `target\release`. Place all three together outside the checkout and pass the game executable path to `victory-play.exe`. Custom data and cache directories are documented in the configuration example. [Configuration example](victory.example.toml)
+
+## Try experimental ray tracing on Radeon
+
+After running **Setup.cmd**, open **DexNom Runtime (Experimental RT)** from the Windows Start menu. This starts the game with the acceleration-structure builder, ray traversal and lighting resolve enabled. The shortcut uses your existing saves. Open **DexNom Runtime** for the usual renderer.
+
+To start the same RT configuration from PowerShell:
 
 ```powershell
-cargo build --release -p victory
-target\release\victory.exe run <game dir>\<the title's exe> --execute
+& "$env:LOCALAPPDATA\DexNom Runtime\victory-play.exe" --rt
 ```
 
-The window caption shows the framerate. Saves, settings and `crashes.log`
-are kept under the data folder (default `%LOCALAPPDATA%\victory\data`), derived
-data under the cache folder.
+Chapter 1 City produced in-range ray and triangle intersections on an RX 7900 XTX. The game builds and traverses its acceleration structures through translated Direct3D 12 compute shaders. Frame times can still reach several seconds. Interior lighting, shadows and performance vary by scene. [Ray-tracing implementation](docs/fork-ray-tracing.md) · [City testing](BENCHMARK.md)
 
-Input: XInput pads. A DualSense or DualSense Edge (USB or Bluetooth) is read
-over HID as well and plays as the first pad when no XInput pad answers. With
-no pad connected the keyboard is a pad while the title's window has focus:
+## Changes in this snapshot
 
-| Keys | Pad |
-|------|-----|
-| W A S D / I J K L | left / right stick |
-| arrows | D-pad |
-| Enter, O | A, B |
-| Backspace, X, Y | B, X, Y |
-| Q / E, Z / C | shoulders, triggers |
-| F / H | stick clicks |
-| Esc, Tab | Menu, View |
+- Pixel shaders that read neighboring pixels in a 2×2 group now preserve the values at triangle edges. On an RX 7900 XTX, this reduced incorrect edge pixels from 32 to zero in each of two adjoining-triangle tests. Cube-map sampling also selects the correct mip level for explicit gradients and honors the shader's minimum mip level.
+- The ray-tracing memory directory can grow beyond 1,023 backing buffers. Each recorded draw or dispatch uses only the views available when it was recorded. Older command lists keep their original views.
+- Streamed textures can upload when only their middle pages are resident. The runtime merges overlapping memory notifications and rescans tracked textures if the notification queue fills. Previously used depth-only pipelines now warm ahead of speculative material pipelines to reduce missing shadows during loading.
+- Some dock objects still appear black in the City save. The same distant dock fixtures appeared dark with the ray-structure builder disabled. The effect of these changes on those objects and on gameplay FPS is still being tested.
+- GPU readback identifies changed pages and combines adjacent copy ranges. This targets CPU/GPU synchronization and transfer overhead.
+- Ray-structure builder dispatches now honor the game's thread counts and mask excess lanes in the final group. Read-only traversal no longer declares the entire guest memory directory writable when the shader sends its output to another buffer or texture.
+- Texture handling searches for contiguous descriptor slots and admits already-resident textures under memory pressure. Earlier changes address publication order, placed-texture ownership and supported render-XOR layouts.
+- Shaders can choose between two static samplers across a uniform branch. This recovered 40 shader variants from the tested archive. Another fix recovered one voxel visibility shader by recognizing a saved and restored wave64 lane mask. Mixed render targets retain their individual write masks when an integer target bypasses blending.
+- The runtime preserves the game's vertex output interpolation and fixes output signature ordering. All 2,191 archive vertex shaders passed the Microsoft DXIL validator, including 18 water shaders. New textures and retries share the upload budget, and a previously refused buffer view is checked again when its backing allocation changes.
+- The runtime resolves guest addresses from ray-tracing descriptors, preserves raw buffer offsets and prepares the memory each command list reads. Texture uploads can proceed while Windows remaps unrelated memory. In-game ray-traced lighting is still experimental.
+- Five additional shadow compute shaders compile and create pipelines on the RX 7900 XTX. The translated ray-node regression also exercises three reflections through the guest-page directory. Changes confined to the standalone execution tests now preserve cached shader translations.
+- Shader translation preserves the guest wave width for lane permutations and handles heap-indexed texture-size queries. Save handling flushes copied blobs before publication and can recover a complete checkpoint.
 
-## Commands
+The source ZIP builds with the Windows setup script. The test report covers shader validation, a Radeon pipeline check, gameplay frame times and the remaining interior lighting issue. [Test and benchmark report](BENCHMARK.md)
 
-```
-victory inspect <exe|dll> [--imports] [--exports]
-victory census [paths...] [--missing] [--strict]
-victory lib-exports <import.lib> [--list]
-victory shader-info [paths...] [--verbose] [--disasm]
-victory translate [paths...] [--validate] [--pipelines] [--list] [--jobs N]
-victory run <exe> [--execute] [--unimplemented trap|zero] [--strict]
-            [--console series-x|series-s] [-- <title arguments>]
-victory config
-```
+### Testing CPU submission workers
 
-Logging: `VICTORY_LOG=victory_loader=trace,info` (a release build logs
-info and above).
-
-## Debugging
-
-A release build has no debugging aids. Build them in with
+For a local experiment, open PowerShell and run the following after setup. The process uses four CPU workers for eligible upload batches and can record independent transition command lists on the shared worker pool. The final GPU queue, fence signals and resource transitions retain the game's submission order. Compare the same save and camera after the initial streaming period. The default launcher uses the baseline settings.
 
 ```powershell
-cargo build --profile diag -p victory --features diagnostics   # target\diag\victory.exe
+$env:VICTORY_FILL_WORKERS = '4'
+$env:VICTORY_PARALLEL_PRELUDES = '1'
+& "$env:LOCALAPPDATA\DexNom Runtime\victory-play.exe"
 ```
 
-| Variable | Effect |
-|----------|--------|
-| `VICTORY_LOG=<target>=debug,...` | debug and trace output |
-| `VICTORY_STACKS=20,60` | every thread's stack at those seconds |
-| `VICTORY_WATCH=<rva>,...` | logs a title u32 when it changes |
-| `VICTORY_KEYS=30:Enter,35:X` | presses keys at those seconds, focus or not |
-| `VICTORY_CRASH_BREAKPOINTS=1` | appends first-chance breakpoints to `crashes.log`, including ones a handler may recover from |
-| `VICTORY_CRASH_SAVE=<rva>:<len>,...` | saves title memory to the cache folder on a crash |
-| `VICTORY_CAPTURE=<dir>` | saves presented frames (powers of two, or `VICTORY_CAPTURE_FRAMES=<list>`) |
-| `VICTORY_DUMP_TARGETS=1` | with the two above, saves every render target of those frames |
-| `VICTORY_D3D12_DEBUG=1` | host debug layer |
-| `VICTORY_D3D12_GBV=1` | with the above, GPU-based validation (bad descriptor use reported, not faulted; slow) |
-| `VICTORY_D3D12_DRED=1` | on a GPU failure, the allocation hit and the commands in flight |
-| `VICTORY_SKIP_PIPELINES=<hash>,...` | omit draws and dispatches, including indirect ones, whose pipeline contains a listed 16-digit shader hash |
-| `VICTORY_GPU_TIMING=1` | with the above, each list of a submission run and timed on its own; slow lists logged with their slowest commands |
-| `VICTORY_D3D12_WARP=1` | host device on the software adapter (slow; cannot reset the driver) |
-| `VICTORY_SHADER_LOOP_LIMIT=<n>` | translated shader loops stop after `n` iterations per lane instead of 2^20 (own shader cache entries); if a lower `n` makes world frames much faster, loops hitting the limit are what makes them slow |
-| `VICTORY_AUDIO_CAPTURE=<file.wav>` | records what the title plays (our process only) |
-| `VICTORY_XMA_DUMP=<dir>` | saves the first 32 XMA voices' context and input |
+## Credits and licensing
 
-Every build appends unhandled exceptions, panics, and host GPU failures to
-`crashes.log` in the title's data folder.
+- Marvisak and the VIctory contributors created the original runtime. [Marvisak/VIctory](https://github.com/Marvisak/VIctory)
+- ZSlayerHQ and the contributors to the victory-world line provided the rendering baseline used here, including the Radeon work from triippywhale and asdaasdsaddf. [victory-world-runtime](https://github.com/ZSlayerHQ/victory-world-runtime) · [Integrated revision](https://github.com/ZSlayerHQ/victory-world-runtime/commit/99f8834aa16b98d7f3943b8de262a8d4857bda7b)
+- The XCL contributors published an independent Xbox Series compatibility layer. Their work informed our investigation of shader translation, CPU/GPU memory synchronization and performance. [xcl-dev/xcl](https://github.com/xcl-dev/xcl)
 
-For a startup breakpoint (`0x80000003`), run the diagnostics build with
-`VICTORY_CRASH_BREAKPOINTS=1`. Keep the console output along with the new
-`crashes.log` entries. A host DLL refusal includes the caller stack in the
-console output. The refusal is expected for DLLs outside the host policy,
-including `rpcrt4.dll`.
+The upstream README preserves the original credits and historical test results. [Upstream README](README.upstream.md)
 
-On Series 1.0.2.1, a missing `appdata0.rpf` reproduced the breakpoint at
-`+0x2237178` before the first window. Restore the archive from the same
-package beside the title executable. `run --execute` checks that it can
-read the RPF9 header before starting this build.
+VIctory source is licensed under GPL-3.0-or-later. The upstream project identifies the required BCPack format tables as separately supplied data outside that license. This source archive omits that file. The setup script verifies a local or upstream copy before use. [License](LICENSE) · [Upstream asset policy and table notice](docs/asset-policy.md)
 
-To compare hardware and software rendering, repeat with
-`VICTORY_D3D12_WARP=1` and check the console for
-`host device on the software adapter (WARP)` to confirm the WARP device was
-created. Compare the exception's module and offset, stack frames, and
-preceding messages across the two runs.
+---
 
-## License
+## Project Beaches Architecture & Results (2026-11-26)
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Project Beaches adapts the [DexNom/VIctory](https://github.com/DexNom/VIctory) rendering, shader, and write-tracking codebase for discrete PC hardware (**32 GB DDR5** + **16 GB GDDR7** on NVIDIA Blackwell).
+
+### Test PC Specs
+
+| Component | Spec |
+|-----------|------|
+| GPU | NVIDIA GeForce RTX 5060 Ti 16 GB (GDDR7, Blackwell, Wave32, ReBAR) |
+| CPU | AMD Ryzen 7 9700X (8 cores / 16 threads) |
+| System RAM | 32 GB DDR5 |
+| OS | Windows 11 (x64) |
+| Target | 1080p (`1920x1080`), locked 30 FPS (`VICTORY_FPS=30`) |
+
+### Methodology
+
+1. **Rendering & Shader Foundation (`DexNom/VIctory` + `ambient.rs`)**
+   - Preserves `DexNom/VIctory` pixel quad 2×2 edge fixes, explicit cube-map gradient LOD, static sampler selection across uniform branches, Wave32/Wave64 translation, integer render-target blending, vertex output signature ordering, precise guest shader write tracking (`view_marks`, `writeback.rs`), ocean compute texture readbacks (`texback.rs`), and pre-warming via `victory-warm.exe` (bundled inside [`ProjectBeaches.exe`](launcher/Program.cs)).
+   - Wires ambient indirect diffuse stand-in (`ambient.rs`, `VICTORY_AMBIENT=0.6`) with RT structure builder/resolve disabled by default (`VICTORY_ACTIVATE_RAYS=0`, `VICTORY_RT_RESOLVE=0`; pass `-EnableRays` to opt in).
+2. **Dual-Memory Division (`DDR5 L0` vs `GDDR7 L1` + ReBAR) & DLSS Performance**
+   - **Auto-detected hardware profile** (`hardware.rs`): Detects NVIDIA GPUs with `>= 12 GiB` VRAM and enables ReBAR (`D3D12_HEAP_TYPE_GPU_UPLOAD`) automatically while VRAM is below 78% budget (`Host::upload_buffer`), falling back to DDR5 `D3D12_HEAP_TYPE_UPLOAD`.
+   - **`BlackwellPool` slab sub-allocator** (`pool.rs`): Sub-allocates `DefaultBuffers`, `GpuUploadBuffers` (ReBAR), `UploadBuffers`, `SharedL0Buffers` (`D3D12_MEMORY_POOL_L0` `WRITE_BACK`), and `NonRtDsTextures` across shared `ID3D12Heap` slabs.
+   - **Card & VRAM residency tuning** (`shadow.rs`, `host.rs`): Uses `VICTORY_CARD_BUFFERS_MIN_MB=32`, `VICTORY_CARD_BUFFERS_MB=512`, `VICTORY_CARD_WINDOWS_MB=0`, `VICTORY_LATE_WAIT_LISTS=128`, `VICTORY_TEXTURE_ROOM_PERCENT=82`, and longer `vram_idle_ms`/`ram_idle_ms` timeouts (`30 s` / `45 s`) so only giant hot buffers reside on-card without saturating VRAM, starving ReBAR, or causing `"32 lists in the air"` stalls.
+   - **PC Memory Budget (`xmem.rs`)**: `VICTORY_PC_MEMORY_GB=24` reports expanded PC working-set headroom (`24 GB` vs console `13.5 GiB`) to `XMemGetWorkingSetStatistics` so the title stops assuming it is over budget on a 32 GB PC.
+   - **DLSS Super Resolution & Optional AI Frame Generation** (`dlss.rs`, `host.rs::present`): Probes NVIDIA NGX and runs a Blackwell Wave32 16-tap Catmull-Rom + CAS super-resolution compute pass (`VICTORY_DLSS=performance` default `960x540 -> 1920x1080`), plus opt-in `VICTORY_DLSS_FRAMEGEN=1` (`0` / **off by default**) optical-flow 2x frame interpolation.
+3. **Standalone Graphical Launcher ([`ProjectBeaches.exe`](launcher/Program.cs)), Exclusive Per-Game Profiles & Profiler (`memprof.rs`)**
+   - Build a standalone single-file release executable into `release\ProjectBeaches.exe` with `.\launcher\Build-Launcher.ps1` (after `cargo build --release --locked -p victory --features diagnostics --bins`), or grab the compiled `ProjectBeaches.exe` from GitHub Releases. `ProjectBeaches.exe` embeds `victory.exe` and `victory-warm.exe`, extracts them into `%LOCALAPPDATA%\victory\bin\`, tracks each game's executable name (renameable inline or in Settings), and isolates all graphics, DLSS, Frame Generation, memory, ambient/RT, worker, pipeline, cache, and log settings per game.
+   - `VICTORY_INPLACE=0`, `VICTORY_BVH_BUILDER=0`, `VICTORY_ACTIVATE_RAYS=0`, `VICTORY_RT_RESOLVE=0` (with `device::check_feature_support` returning `E_NOTIMPL` on DXR queries), `VICTORY_FILL_WORKERS=6`, `VICTORY_PARALLEL_PRELUDES=1`, `VICTORY_WIDE_MERGE=1`, `VICTORY_WIDE_REFRESH=1`, `VICTORY_INDIRECT_WINDOW=1`, `VICTORY_BIND_CACHE=1`, `VICTORY_DECLARE_ONCE=1`, `VICTORY_CARD_REHASH_RUNS=1`, `VICTORY_JOIN_COPIES=1`, `VICTORY_TEXTURE_NO_WAIT=1`, `VICTORY_TEXTURE_STAGE_MB=512`, `VICTORY_EARLY_TEXTURES_MS=24`, `VICTORY_SWEEP_TILES=32` (on `lowest`), and default `12 s` pipeline wait budget (`make.rs`).
+   - `memprof.rs` logs `[memprof]` per-frame draw/mesh/dispatch/indirect/copy/texture-upload counts alongside per-tier memory pools and writes `%LOCALAPPDATA%\victory\logs\mem-profile.csv` (`VICTORY_MEM_PROFILE=1`).
+
+### Observed Results
+
+| Stage | Visuals | Performance | Notes |
+|-------|---------|-------------|-------|
+| Initial baseline | Black screen / abstract red-blue mass | 0–1 FPS | Missing `DexNom/VIctory` shader/quad/blending fixes |
+| `DexNom/VIctory` + initial Blackwell dual-memory | **On par with the game** | **2–7 FPS** | Open-world boat sequence reached 4–6 FPS (`VICTORY_INPLACE=1` crashed) |
+| Restored `DexNom` + `VICTORY_INPLACE=0`, `memprof.rs` | Scene clear, minor artifacts | **5–6 FPS** (`176–222 ms/f`) | Identified `256 KiB` card-buffer flood (`466` copies = `2.3 GB`), `40.8 GB` texture eviction churn, `0%` ReBAR, and `500 ms` pipeline timeout |
+| `1280x720` DLSS Quality + `16 MiB` card min + `30 s` residency | Textures stabilized (`7.4 GB` total vs `44.3 GB`), clean visuals | **5.6–6.0 FPS** (`167–177 ms/f`, `52–55%` GPU busy) | Diagnosed remaining stalls: `late_most=32` (`79.2 ms` `"32 lists in the air"`), `152` card copies (`58–74 ms` fetch + `0%` ReBAR), and `13.5 GiB` working-set cap |
+| Standalone single-exe launcher (`release\ProjectBeaches.exe`) + Belobug ambient/reflection/AO/sky + `RwLock` views + thin LTO | Built & unit-tested | Released | Download or launch `release\ProjectBeaches.exe` |

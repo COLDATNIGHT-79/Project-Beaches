@@ -194,9 +194,13 @@ fn sweep() {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let under_pressure = host().and_then(|h| h.video_memory()).is_some_and(|[budget, used, ..]| {
+        budget > 0 && used.saturating_mul(100) >= budget.saturating_mul(80)
+    });
+    let interval = if under_pressure { 250 } else { 1000 };
     let now = now_ms();
     let last = LAST.load(Ordering::Relaxed);
-    if now < last + 1000
+    if now < last + interval
         || LAST
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()

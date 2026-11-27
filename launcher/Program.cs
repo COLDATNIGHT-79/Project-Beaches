@@ -34,6 +34,8 @@ namespace ProjectBeaches
         public string UnimplementedMode = "trap";
         public bool StrictImports = false;
         public string CacheDir = "";
+        public string DataDir = "";
+        public int ConfigVersion = 2;
         public bool ClearPipelines = false;
         public bool Precompile = false;
         public string WarmJobs = "";
@@ -62,12 +64,12 @@ namespace ProjectBeaches
 
         // Memory, VRAM & Textures
         public string PcMemoryGb = "28";
-        public bool CardBuffers = true;
-        public string CardBuffersMinMb = "1";
-        public string CardBuffersMb = "1024";
+        public bool CardBuffers = false;
+        public string CardBuffersMinMb = "32";
+        public string CardBuffersMb = "512";
         public string CardWindowsMb = "0";
         public string TextureBudgetMb = "";
-        public string TextureRoomPercent = "94";
+        public string TextureRoomPercent = "86";
         public string TextureStageMb = "512";
         public string TextureStageMs = "500";
         public string TextureGateS = "120";
@@ -77,7 +79,7 @@ namespace ProjectBeaches
         public string GpuUpload = "1";
         public bool InplaceMode = false;
 
-        // Command Lists, Workers & Shaders
+        // Command Lists, Workers, DirectStorage & Shaders
         public string FillWorkers = "12";
         public string Workers = "";
         public string LateWaitLists = "256";
@@ -89,13 +91,14 @@ namespace ProjectBeaches
         public bool DeclareOnce = true;
         public bool CardRehashRuns = true;
         public bool JoinCopies = true;
-        public string RelayMode = "1";
+        public string RelayMode = "2";
         public bool AsyncSubmit = false;
         public bool SyncGpu = false;
         public bool SweepEnabled = true;
-        public string PipelineWaitMs = "";
+        public string PipelineWaitMs = "500";
         public string PipelineGateS = "120";
         public string PipelineWorkers = "";
+        public string DstorageStagingMb = "256";
         public bool ShaderOpt = true;
         public bool WaveWhy = true;
 
@@ -137,7 +140,7 @@ namespace ProjectBeaches
         private static Button BtnPlay, BtnLocateHome, BtnWarmHome, BtnDeleteGame, BtnRenameHome;
 
         // Settings controls: Identity & Execution
-        private static TextBox TxtSetName, TxtSetSubtitle, TxtSetExe, TxtSetTitleArgs, TxtSetBg, TxtSetLogo, TxtSetCacheDir, TxtSetWarmJobs;
+        private static TextBox TxtSetName, TxtSetSubtitle, TxtSetExe, TxtSetTitleArgs, TxtSetBg, TxtSetLogo, TxtSetCacheDir, TxtSetDataDir, TxtSetWarmJobs;
         private static ComboBox CbConsole, CbUnimpl;
         private static CheckBox ChkStrict, ChkClear, ChkWarm, ChkWarmNoPipelines;
 
@@ -156,7 +159,7 @@ namespace ProjectBeaches
         private static CheckBox ChkCardBuffers, ChkTexNoWait, ChkInplace;
 
         // Settings controls: Pipeline & Synchronization
-        private static TextBox TxtFillWorkers, TxtWorkers, TxtLateWaitLists, TxtPipeWaitMs, TxtPipeGateS, TxtPipeWorkers;
+        private static TextBox TxtFillWorkers, TxtWorkers, TxtLateWaitLists, TxtPipeWaitMs, TxtPipeGateS, TxtPipeWorkers, TxtDstorageStagingMb;
         private static ComboBox CbRelay;
         private static CheckBox ChkParallelPreludes, ChkWideMerge, ChkWideRefresh, ChkIndirectWindow, ChkBindCache, ChkDeclareOnce, ChkCardRehashRuns, ChkJoinCopies, ChkAsyncSubmit, ChkSyncGpu, ChkSweepEnabled, ChkShaderOpt, ChkWaveWhy;
 
@@ -200,10 +203,19 @@ namespace ProjectBeaches
             return string.IsNullOrWhiteSpace(g.CacheDir) ? GetDefaultCacheDir(g) : g.CacheDir.Trim();
         }
 
-        private static string GetGameDataDir(GameEntry g)
+        private static string GetDefaultDataDir(GameEntry g)
         {
+            if (string.Equals(g.Id, "default", StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.Combine(ConfigDir, "data");
+            }
             string safe = Regex.Replace(g.Id ?? "profile", @"[^A-Za-z0-9._-]", "_");
             return Path.Combine(ConfigDir, "data", safe);
+        }
+
+        private static string GetEffectiveDataDir(GameEntry g)
+        {
+            return string.IsNullOrWhiteSpace(g.DataDir) ? GetDefaultDataDir(g) : g.DataDir.Trim();
         }
 
         private static string GetGameLogPath(GameEntry g)
@@ -251,6 +263,7 @@ namespace ProjectBeaches
                 ConsoleProfile = "series-x"
             };
             g.CacheDir = GetDefaultCacheDir(g);
+            g.DataDir = GetDefaultDataDir(g);
             return g;
         }
 
@@ -292,6 +305,35 @@ namespace ProjectBeaches
                 g.Subtitle = "NATIVE D3D12 COMPATIBILITY LAYER";
             }
             if (string.IsNullOrWhiteSpace(g.CacheDir)) g.CacheDir = GetDefaultCacheDir(g);
+            if (string.IsNullOrWhiteSpace(g.DataDir)) g.DataDir = GetDefaultDataDir(g);
+            if (g.ConfigVersion < 2)
+            {
+                // Upgrade v1 tuning defaults that starved VRAM/ReBAR, stalled
+                // card readbacks, blocked cutscene pipelines, or isolated saves.
+                bool isPrimary = Store.Games.Count > 0 && object.ReferenceEquals(g, Store.Games[0]);
+                if (isPrimary)
+                {
+                    string oldId = g.Id;
+                    g.Id = "default";
+                    if (string.Equals(Store.SelectedId, oldId, StringComparison.OrdinalIgnoreCase) || Store.Games.Count == 1)
+                    {
+                        Store.SelectedId = "default";
+                    }
+                }
+                if (string.Equals(g.Id, "default", StringComparison.OrdinalIgnoreCase))
+                {
+                    g.CacheDir = GetDefaultCacheDir(g);
+                    g.DataDir = GetDefaultDataDir(g);
+                }
+                g.CardBuffers = false;
+                g.CardBuffersMinMb = "32";
+                g.CardBuffersMb = "512";
+                g.TextureRoomPercent = "86";
+                g.RelayMode = "2";
+                g.PipelineWaitMs = "500";
+                g.DstorageStagingMb = "256";
+                g.ConfigVersion = 2;
+            }
             if (!string.IsNullOrWhiteSpace(g.Preset))
             {
                 if (string.IsNullOrWhiteSpace(g.AmbientLevel) || g.AmbientLevel == "0.6")
@@ -318,7 +360,7 @@ namespace ProjectBeaches
             if (string.IsNullOrWhiteSpace(g.CardBuffersMinMb)) g.CardBuffersMinMb = "1";
             if (string.IsNullOrWhiteSpace(g.CardBuffersMb)) g.CardBuffersMb = "1024";
             if (string.IsNullOrWhiteSpace(g.CardWindowsMb)) g.CardWindowsMb = "0";
-            if (string.IsNullOrWhiteSpace(g.TextureRoomPercent)) g.TextureRoomPercent = "94";
+            if (string.IsNullOrWhiteSpace(g.TextureRoomPercent)) g.TextureRoomPercent = "86";
             if (string.IsNullOrWhiteSpace(g.TextureStageMb)) g.TextureStageMb = "512";
             if (string.IsNullOrWhiteSpace(g.TextureStageMs)) g.TextureStageMs = "500";
             if (string.IsNullOrWhiteSpace(g.TextureGateS)) g.TextureGateS = "120";
@@ -327,8 +369,9 @@ namespace ProjectBeaches
             if (string.IsNullOrWhiteSpace(g.GpuUpload)) g.GpuUpload = "1";
             if (string.IsNullOrWhiteSpace(g.FillWorkers)) g.FillWorkers = "12";
             if (string.IsNullOrWhiteSpace(g.LateWaitLists)) g.LateWaitLists = "256";
-            if (string.IsNullOrWhiteSpace(g.RelayMode)) g.RelayMode = "1";
+            if (string.IsNullOrWhiteSpace(g.RelayMode)) g.RelayMode = "2";
             if (string.IsNullOrWhiteSpace(g.PipelineGateS)) g.PipelineGateS = "120";
+            if (string.IsNullOrWhiteSpace(g.DstorageStagingMb)) g.DstorageStagingMb = "256";
             if (string.IsNullOrWhiteSpace(g.LogFilter)) g.LogFilter = "info";
         }
 
@@ -891,9 +934,13 @@ namespace ProjectBeaches
                                             <TextBox x:Name='TxtSetTitleArgs' Style='{StaticResource DarkTextBox}'/>
                                         </StackPanel>
 
-                                        <StackPanel Grid.Row='6' Grid.Column='0' Grid.ColumnSpan='3'>
-                                            <TextBlock Style='{StaticResource FieldLabel}' Text='EXCLUSIVE CACHE DIRECTORY (VICTORY_CACHE_DIR)'/>
+                                        <StackPanel Grid.Row='6' Grid.Column='0'>
+                                            <TextBlock Style='{StaticResource FieldLabel}' Text='CACHE DIRECTORY (VICTORY_CACHE_DIR)'/>
                                             <TextBox x:Name='TxtSetCacheDir' Style='{StaticResource DarkTextBox}'/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Row='6' Grid.Column='2'>
+                                            <TextBlock Style='{StaticResource FieldLabel}' Text='SAVE / DATA DIRECTORY (VICTORY_DATA_DIR)'/>
+                                            <TextBox x:Name='TxtSetDataDir' Style='{StaticResource DarkTextBox}'/>
                                         </StackPanel>
                                         <StackPanel Grid.Row='6' Grid.Column='4'>
                                             <TextBlock Style='{StaticResource FieldLabel}' Text='WARM JOBS (--jobs, blank=auto)'/>
@@ -1136,6 +1183,10 @@ namespace ProjectBeaches
                                             <TextBlock Style='{StaticResource FieldLabel}' Text='GPU RELAY MODE'/>
                                             <ComboBox x:Name='CbRelay' Style='{StaticResource DarkCombo}'/>
                                         </StackPanel>
+                                        <StackPanel Grid.Row='4' Grid.Column='2'>
+                                            <TextBlock Style='{StaticResource FieldLabel}' Text='DSTORAGE STAGING FLOOR (MB)'/>
+                                            <TextBox x:Name='TxtDstorageStagingMb' Style='{StaticResource DarkTextBox}'/>
+                                        </StackPanel>
                                     </Grid>
                                     <WrapPanel Margin='0,12,0,0'>
                                         <CheckBox x:Name='ChkParallelPreludes' Style='{StaticResource ToggleSwitch}' Content='Parallel Preludes' Margin='0,0,16,6'/>
@@ -1333,6 +1384,7 @@ namespace ProjectBeaches
             TxtSetBg = (TextBox)win.FindName("TxtSetBg");
             TxtSetLogo = (TextBox)win.FindName("TxtSetLogo");
             TxtSetCacheDir = (TextBox)win.FindName("TxtSetCacheDir");
+            TxtSetDataDir = (TextBox)win.FindName("TxtSetDataDir");
             TxtSetWarmJobs = (TextBox)win.FindName("TxtSetWarmJobs");
             CbConsole = (ComboBox)win.FindName("CbConsole");
             CbUnimpl = (ComboBox)win.FindName("CbUnimpl");
@@ -1379,6 +1431,7 @@ namespace ProjectBeaches
             TxtPipeWaitMs = (TextBox)win.FindName("TxtPipeWaitMs");
             TxtPipeGateS = (TextBox)win.FindName("TxtPipeGateS");
             TxtPipeWorkers = (TextBox)win.FindName("TxtPipeWorkers");
+            TxtDstorageStagingMb = (TextBox)win.FindName("TxtDstorageStagingMb");
             CbRelay = (ComboBox)win.FindName("CbRelay");
             ChkParallelPreludes = (CheckBox)win.FindName("ChkParallelPreludes");
             ChkWideMerge = (CheckBox)win.FindName("ChkWideMerge");
@@ -1537,7 +1590,8 @@ namespace ProjectBeaches
                     ExePath = g.ExePath,
                     BackgroundPath = g.BackgroundPath,
                     LogoPath = g.LogoPath,
-                    CacheDir = GetDefaultCacheDir(g)
+                    CacheDir = GetDefaultCacheDir(g),
+                    DataDir = GetDefaultDataDir(g)
                 };
                 int idx = Store.Games.FindIndex(x => x.Id == g.Id);
                 if (idx >= 0) Store.Games[idx] = fresh;
@@ -1607,6 +1661,7 @@ namespace ProjectBeaches
                     LogoPath = TxtAddLogo.Text.Trim()
                 };
                 entry.CacheDir = GetDefaultCacheDir(entry);
+                entry.DataDir = GetDefaultDataDir(entry);
                 NormalizeGame(entry);
                 Store.Games.Add(entry);
                 Store.SelectedId = entry.Id;
@@ -1827,6 +1882,7 @@ namespace ProjectBeaches
             TxtSetBg.Text = g.BackgroundPath;
             TxtSetLogo.Text = g.LogoPath;
             TxtSetCacheDir.Text = GetEffectiveCacheDir(g);
+            TxtSetDataDir.Text = GetEffectiveDataDir(g);
             TxtSetWarmJobs.Text = g.WarmJobs ?? "";
             SelectCombo(CbConsole, g.ConsoleProfile);
             SelectCombo(CbUnimpl, g.UnimplementedMode);
@@ -1873,6 +1929,7 @@ namespace ProjectBeaches
             TxtPipeWaitMs.Text = g.PipelineWaitMs ?? "";
             TxtPipeGateS.Text = g.PipelineGateS;
             TxtPipeWorkers.Text = g.PipelineWorkers ?? "";
+            TxtDstorageStagingMb.Text = g.DstorageStagingMb;
             SelectCombo(CbRelay, g.RelayMode);
             ChkParallelPreludes.IsChecked = g.ParallelPreludes;
             ChkWideMerge.IsChecked = g.WideMerge;
@@ -1915,6 +1972,7 @@ namespace ProjectBeaches
             g.BackgroundPath = (TxtSetBg.Text ?? "").Trim();
             g.LogoPath = (TxtSetLogo.Text ?? "").Trim();
             g.CacheDir = ValOr(TxtSetCacheDir, GetDefaultCacheDir(g));
+            g.DataDir = ValOr(TxtSetDataDir, GetDefaultDataDir(g));
             g.WarmJobs = (TxtSetWarmJobs.Text ?? "").Trim();
             if (CbConsole.SelectedItem != null) g.ConsoleProfile = CbConsole.SelectedItem.ToString();
             if (CbUnimpl.SelectedItem != null) g.UnimplementedMode = CbUnimpl.SelectedItem.ToString();
@@ -1940,11 +1998,11 @@ namespace ProjectBeaches
             g.BvhQuarantine = ChkBvhQuarantine.IsChecked == true;
 
             g.PcMemoryGb = ValOr(TxtPcMemGb, "28");
-            g.CardBuffersMinMb = ValOr(TxtCardMinMb, "1");
-            g.CardBuffersMb = ValOr(TxtCardMb, "1024");
+            g.CardBuffersMinMb = ValOr(TxtCardMinMb, "32");
+            g.CardBuffersMb = ValOr(TxtCardMb, "512");
             g.CardWindowsMb = ValOr(TxtCardWinMb, "0");
             g.TextureBudgetMb = (TxtTexBudgetMb.Text ?? "").Trim();
-            g.TextureRoomPercent = ValOr(TxtTexRoomPct, "94");
+            g.TextureRoomPercent = ValOr(TxtTexRoomPct, "86");
             g.TextureStageMb = ValOr(TxtTexStageMb, "512");
             g.TextureStageMs = ValOr(TxtTexStageMs, "500");
             g.TextureGateS = ValOr(TxtTexGateS, "120");
@@ -1961,6 +2019,7 @@ namespace ProjectBeaches
             g.PipelineWaitMs = (TxtPipeWaitMs.Text ?? "").Trim();
             g.PipelineGateS = ValOr(TxtPipeGateS, "120");
             g.PipelineWorkers = (TxtPipeWorkers.Text ?? "").Trim();
+            g.DstorageStagingMb = ValOr(TxtDstorageStagingMb, "256");
             if (CbRelay.SelectedItem != null) g.RelayMode = CbRelay.SelectedItem.ToString();
             g.ParallelPreludes = ChkParallelPreludes.IsChecked == true;
             g.WideMerge = ChkWideMerge.IsChecked == true;
@@ -2063,7 +2122,7 @@ namespace ProjectBeaches
                     }
 
                     string cacheRoot = GetEffectiveCacheDir(cfg);
-                    string dataRoot = GetGameDataDir(cfg);
+                    string dataRoot = GetEffectiveDataDir(cfg);
                     string pipelineDir = Path.Combine(cacheRoot, "pipelines");
                     string shaderDir = Path.Combine(cacheRoot, "shaders");
                     string stampFile = Path.Combine(shaderDir, ".exe-stamp");
@@ -2226,6 +2285,7 @@ namespace ProjectBeaches
                     env["VICTORY_PIPELINE_GATE_S"] = cfg.PipelineGateS;
                     if (!string.IsNullOrWhiteSpace(cfg.PipelineWorkers))
                         env["VICTORY_PIPELINE_WORKERS"] = cfg.PipelineWorkers.Trim();
+                    env["VICTORY_DSTORAGE_STAGING_MB"] = cfg.DstorageStagingMb;
                     env["VICTORY_SHADER_OPT"] = cfg.ShaderOpt ? "1" : "0";
                     env["VICTORY_WAVE_WHY"] = cfg.WaveWhy ? "1" : "0";
 

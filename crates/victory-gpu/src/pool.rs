@@ -20,8 +20,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 const MIB: u64 = 1024 * 1024;
 const SMALL_ALIGN: u64 = 4 << 10;
 const DEFAULT_ALIGN: u64 = 64 << 10;
-const BUFFER_SLAB_BYTES: u64 = 32 * MIB;
-const TEX_SLAB_BYTES: u64 = 32 * MIB;
+const BUFFER_SLAB_BYTES: u64 = 16 * MIB;
+const TEX_SLAB_BYTES: u64 = 16 * MIB;
 const REBAR_SLAB_BYTES: u64 = 16 * MIB;
 /// Allocations larger than 16 MiB get dedicated committed allocations to avoid
 /// pinning partial multi-slab fragments.
@@ -354,7 +354,17 @@ fn alloc_slot(
     ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
     {
         let mut state = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        for slab in &mut state.slabs[kind as usize] {
+        // Prefer the most-populated fitting slab so nearly-empty slabs drain to
+        // `used_bytes == 0` and return their `ID3D12Heap` cleanly to VRAM.
+        let mut order: Vec<(usize, u64)> = state.slabs[kind as usize]
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.heap.is_some())
+            .map(|(i, s)| (i, s.used_bytes))
+            .collect();
+        order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+        for (idx, _) in order {
+            let slab = &mut state.slabs[kind as usize][idx];
             if let Some(range) = slab.alloc(size, align)
                 && let Some(heap) = slab.heap.clone()
             {

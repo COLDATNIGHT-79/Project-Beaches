@@ -8,9 +8,8 @@ if (-not (Test-Path $csc)) {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $victoryExe = Join-Path $repoRoot "target\release\victory.exe"
-$warmExe = Join-Path $repoRoot "target\release\victory-warm.exe"
-if (-not (Test-Path $victoryExe) -or -not (Test-Path $warmExe)) {
-    throw "Missing victory runtime binaries in target\release. Run: cargo build --release --locked -p victory --features diagnostics --bins"
+if (-not (Test-Path $victoryExe)) {
+    throw "Missing victory runtime binary in target\release. Run: cargo build --release --locked -p victory --features diagnostics --bin victory"
 }
 
 $releaseDir = Join-Path $repoRoot "release"
@@ -30,7 +29,6 @@ $wpfDir = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
     /optimize+ `
     /out:$outExe `
     /resource:"$victoryExe,victory.exe" `
-    /resource:"$warmExe,victory-warm.exe" `
     /reference:"$wpfDir\PresentationFramework.dll" `
     /reference:"$wpfDir\PresentationCore.dll" `
     /reference:"$wpfDir\WindowsBase.dll" `

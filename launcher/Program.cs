@@ -620,6 +620,15 @@ namespace ProjectBeaches
                 g.AmbientSpecular = "off";
                 g.ConfigVersion = 42;
             }
+            if (g.ConfigVersion < 43)
+            {
+                // Quick performance presets used to turn the broken stand-in
+                // reflections back on; keep profiles on the safe setting.
+                g.AmbientSpecular = "off";
+                g.ConfigVersion = 43;
+            }
+            // Keep this invariant even for profiles edited by older launchers.
+            g.AmbientSpecular = "off";
                        if (g.ConfigVersion < 35)
             {
                 // 35: Apply the VRAM/RAM heaping fixes and force VRAM residency asynchronous mapping.
@@ -653,7 +662,7 @@ namespace ProjectBeaches
             if (string.IsNullOrWhiteSpace(g.Fps)) g.Fps = "0";
             if (string.IsNullOrWhiteSpace(g.AmbientLevel)) g.AmbientLevel = "0.8";
             if (string.IsNullOrWhiteSpace(g.AmbientAir)) g.AmbientAir = "1.5";
-            if (string.IsNullOrWhiteSpace(g.AmbientSpecular)) g.AmbientSpecular = "0.08,0.0";
+            if (string.IsNullOrWhiteSpace(g.AmbientSpecular)) g.AmbientSpecular = "off";
             if (string.IsNullOrWhiteSpace(g.AmbientShade)) g.AmbientShade = "1.0,0.6";
             if (g.LeaveOut == null) g.LeaveOut = "02384a60fda6f2d0,731a39171b568298";
             if (string.IsNullOrWhiteSpace(g.PcMemoryGb)) g.PcMemoryGb = "32";
@@ -1326,7 +1335,7 @@ namespace ProjectBeaches
                                                 </StackPanel>
 
                                                 <StackPanel Grid.Row='2' Grid.Column='0'>
-                                                    <TextBlock Style='{StaticResource FieldLabel}' Text='DLSS SUPER RESOLUTION'/>
+                                                    <TextBlock Style='{StaticResource FieldLabel}' Text='DLSS MODE (SETS INTERNAL SCENE SIZE)' ToolTip='At 1440p output: Performance renders at 720p, Quality at 960p, Balanced at about 835p, and DLAA at 1440p.'/>
                                                     <ComboBox x:Name='CbDlss' Style='{StaticResource DarkCombo}'/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Row='2' Grid.Column='2'>
@@ -1381,7 +1390,7 @@ namespace ProjectBeaches
                                                     <ComboBox x:Name='CbAmbientAir' Style='{StaticResource DarkCombo}'/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Row='0' Grid.Column='4'>
-                                                    <TextBlock Style='{StaticResource FieldLabel}' Text='SPECULAR STAND-IN (VICTORY_AMBIENT_SPECULAR)'/>
+                                                    <TextBlock Style='{StaticResource FieldLabel}' Text='REFLECTION ESTIMATE (DISABLED FOR STABLE GLOSSY SURFACES)'/>
                                                     <ComboBox x:Name='CbAmbientSpecular' Style='{StaticResource DarkCombo}'/>
                                                 </StackPanel>
 
@@ -1393,7 +1402,7 @@ namespace ProjectBeaches
                                             <WrapPanel Margin='0,12,0,0'>
                                                 <CheckBox x:Name='ChkSsrEnabled' Style='{StaticResource ToggleSwitch}' Content='Screen-Space Reflections (SSR)' Margin='0,0,18,6'/>
                                                 <CheckBox x:Name='ChkAmbientOnce' Style='{StaticResource ToggleSwitch}' Content='Single-Bounce Light (Prevent Scene Flash)' Margin='0,0,18,6'/>
-                                                <CheckBox x:Name='ChkAmbientSpecularAlpha' Style='{StaticResource ToggleSwitch}' Content='Glass &amp; Alpha Specular' Margin='0,0,18,6'/>
+                                                <CheckBox x:Name='ChkAmbientSpecularAlpha' Style='{StaticResource ToggleSwitch}' Content='Glass &amp; Alpha Specular (disabled)' IsEnabled='False' Margin='0,0,18,6'/>
                                                 <CheckBox x:Name='ChkRays' Style='{StaticResource ToggleSwitch}' Content='Enable Ray Tracing (BVH + ActivateRays + RT Resolve)' Margin='0,0,18,6'/>
                                                 <CheckBox x:Name='ChkBvhQuarantine' Style='{StaticResource ToggleSwitch}' Content='BVH Quarantine (VICTORY_BVH_QUARANTINE)' Margin='0,0,0,6'/>
                                             </WrapPanel>
@@ -1781,6 +1790,7 @@ namespace ProjectBeaches
             ChkSsrEnabled = (CheckBox)win.FindName("ChkSsrEnabled");
             ChkAmbientOnce = (CheckBox)win.FindName("ChkAmbientOnce");
             ChkAmbientSpecularAlpha = (CheckBox)win.FindName("ChkAmbientSpecularAlpha");
+            ChkAmbientSpecularAlpha.IsEnabled = false;
             ChkRays = (CheckBox)win.FindName("ChkRays");
             ChkBvhQuarantine = (CheckBox)win.FindName("ChkBvhQuarantine");
 
@@ -1849,6 +1859,7 @@ namespace ProjectBeaches
             InitCombo(CbAmbientLevel, PresetsAmbientLevel);
             InitCombo(CbAmbientAir, PresetsAmbientAir);
             InitCombo(CbAmbientSpecular, PresetsAmbientSpecular);
+            CbAmbientSpecular.IsEnabled = false;
             InitCombo(CbAmbientShade, PresetsAmbientShade);
             InitCombo(CbPcMemGb, PresetsPcMemGb);
             InitCombo(CbCardMinMb, PresetsCardMinMb);
@@ -1953,7 +1964,7 @@ namespace ProjectBeaches
                 SetComboValue(CbFrameGen, "off");
                 SetComboValue(CbFps, "0");
                 SetComboValue(CbAmbientLevel, "0.8");
-                SetComboValue(CbAmbientSpecular, "0.08,0.0");
+                SetComboValue(CbAmbientSpecular, "off");
                 ChkSsrEnabled.IsChecked = false;
             };
             ((Button)win.FindName("BtnPresetPerf")).Click += (s, e) =>
@@ -1966,7 +1977,7 @@ namespace ProjectBeaches
                 SetComboValue(CbFrameGen, "off");
                 SetComboValue(CbFps, "0");
                 SetComboValue(CbAmbientLevel, "0.8");
-                SetComboValue(CbAmbientSpecular, "0.08,0.0");
+                SetComboValue(CbAmbientSpecular, "off");
                 ChkSsrEnabled.IsChecked = false;
             };
             ((Button)win.FindName("BtnPreset1440")).Click += (s, e) =>
@@ -1979,7 +1990,7 @@ namespace ProjectBeaches
                 SetComboValue(CbFrameGen, "off");
                 SetComboValue(CbFps, "0");
                 SetComboValue(CbAmbientLevel, "0.8");
-                SetComboValue(CbAmbientSpecular, "0.08,0.0");
+                SetComboValue(CbAmbientSpecular, "off");
                 ChkSsrEnabled.IsChecked = false;
             };
 
@@ -2399,7 +2410,7 @@ namespace ProjectBeaches
         private static readonly string[] PresetsFrameGen = new[] { "off", "auto", "2x", "3x", "4x", "6x" };
         private static readonly string[] PresetsAmbientLevel = new[] { "0.8", "0.6", "0.5", "1.0", "constant:0.3", "constant:0.6", "off" };
         private static readonly string[] PresetsAmbientAir = new[] { "1.5", "1.0", "0.5", "2.0", "0" };
-        private static readonly string[] PresetsAmbientSpecular = new[] { "0.08,0.0", "0", "0.15,0.0", "0.25,0.1", "1" };
+        private static readonly string[] PresetsAmbientSpecular = new[] { "off" };
         private static readonly string[] PresetsAmbientShade = new[] { "1.0,0.6", "0.8,0.5", "1.2,0.8", "0.0,0.6" };
         private static readonly string[] PresetsPcMemGb = new[] { "32", "28", "24", "16", "0" };
         private static readonly string[] PresetsCardMinMb = new[] { "1", "2", "4", "8", "16" };
@@ -2601,7 +2612,7 @@ namespace ProjectBeaches
             g.AmbientOnce = ChkAmbientOnce.IsChecked == true;
             g.AmbientLevel = GetComboValue(CbAmbientLevel, null, "0.8");
             g.AmbientAir = GetComboValue(CbAmbientAir, null, "1.5");
-            g.AmbientSpecular = GetComboValue(CbAmbientSpecular, null, "0.08,0.0");
+            g.AmbientSpecular = GetComboValue(CbAmbientSpecular, null, "off");
             g.AmbientShade = GetComboValue(CbAmbientShade, null, "1.0,0.6");
             g.AmbientSpecularAlpha = ChkAmbientSpecularAlpha.IsChecked == true;
             g.EnableRays = ChkRays.IsChecked == true;
@@ -3434,7 +3445,7 @@ namespace ProjectBeaches
                             <WrapPanel>
                                 <CheckBox x:Name='OvrSsrEnabled' Content='Screen-Space Reflections (SSR)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrAmbientOnce' Content='Single-Bounce Light (Prevent Scene Flash)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrSpecAlpha' Content='Glass &amp; Alpha Specular' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrSpecAlpha' Content='Glass &amp; Alpha Specular (disabled)' IsEnabled='False' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrRays' Content='Ray Tracing (BVH)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrWaterLight' Content='Water Light' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrEarlyDepth' Content='Console Early Depth' Foreground='#D5DFEE' Margin='0,0,0,8'/>
@@ -3617,6 +3628,7 @@ namespace ProjectBeaches
             InitCombo(cbOvrAmb, PresetsAmbientLevel);
             InitCombo(cbOvrAir, PresetsAmbientAir);
             InitCombo(cbOvrSpec, PresetsAmbientSpecular);
+            cbOvrSpec.IsEnabled = false;
             InitCombo(cbOvrShade, PresetsAmbientShade);
             InitCombo(cbOvrRoom, PresetsTexRoomPct);
             InitCombo(cbOvrCardMin, PresetsCardMinMb);
@@ -3705,7 +3717,7 @@ namespace ProjectBeaches
 
                 g.AmbientLevel = GetComboValue(cbOvrAmb, null, "0.8");
                 g.AmbientAir = GetComboValue(cbOvrAir, null, "1.5");
-                g.AmbientSpecular = GetComboValue(cbOvrSpec, null, "0.08,0.0");
+                g.AmbientSpecular = GetComboValue(cbOvrSpec, null, "off");
                 g.AmbientShade = GetComboValue(cbOvrShade, null, "1.0,0.6");
                 g.SsrEnabled = ckOvrSsr.IsChecked == true;
                 g.AmbientOnce = ckOvrAmbOnce.IsChecked == true;

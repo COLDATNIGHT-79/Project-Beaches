@@ -266,7 +266,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
     Item { var: "VICTORY_SHADOW_LIFT", label: "GRAY SHADOW LIFT", values: &[("0", "0% (OFF)"), ("0.03", "10%"), ("0.06", "20%"), ("0.09", "30%"), ("0.12", "40%"), ("0.15", "50%"), ("0.18", "60%"), ("0.21", "70%"), ("0.24", "80%"), ("0.27", "90%"), ("0.3", "100% (MAX)")], live: true },
     Item { var: "VICTORY_PROBE_NEUTRAL", label: "NEUTRAL PROBE LIGHT", values: &[("0.3", "ON"), ("0", "OFF")], live: false },
-    Item { var: "VICTORY_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE", values: ON_UNSET, live: false },
+    Item { var: "VICTORY_AMBIENT_SPECULAR", label: "REFLECTION ESTIMATE (DISABLED)", values: &[("0", "OFF (STABLE GLOSSY SURFACES)")], live: false },
     Item { var: "VICTORY_AMBIENT_AIR", label: "FOG CAP", values: &[("1", "1"), ("1.5", "1.5"), ("2", "2"), ("", "NONE")], live: false },
     Item { var: "VICTORY_BVH_BUILDER", label: "RAY TRACING", values: UNSET_ON, live: false },
     // On unless "0": a file saved by an earlier version holds an empty value (its OFF) or "1",
@@ -406,9 +406,9 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "ON OR LIGHT ESTIMATE OFF.",
         ],
         "VICTORY_AMBIENT_SPECULAR" => [
-            "ON: REFLECTIONS GET A STAND-IN FOR WHAT THEY WOULD SHOW,",
-            "IN PLACE OF THE SKY. IT CAN TAKE ODD COLOURS: OFF IF",
-            "REFLECTIONS LOOK WRONG.",
+            "DISABLED: THE REFLECTION ESTIMATE CAN ADD WRONG COLORS",
+            "TO GLASS AND GLOSSY SURFACES AT DIFFERENT SCENE SIZES.",
+            "THE GAME'S OWN SCREEN-SPACE REFLECTIONS REMAIN.",
         ],
         "VICTORY_AMBIENT_AIR" => [
             "THE MOST LIGHT THE FOG AND HAZE MAY HAVE. LOWER KEEPS",

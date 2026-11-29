@@ -4721,9 +4721,8 @@ impl State {
             once!("a dispatch with a graphics pipeline");
             return;
         }
-        if self.sky_miss_left_out(p) {
-            return;
-        }
+        // Do not skip the title's miss dispatch: unresolved reflection
+        // pixels otherwise retain the preceding frame's contents.
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             // A stage of the structure builder that cannot be bound is a
@@ -4789,20 +4788,6 @@ impl State {
                 _ => None,
             })
             .unwrap_or(u32::MAX)
-    }
-
-    /// Whether this dispatch of `p` is the reflections' miss program for opaque or transparent
-    /// surfaces, which is left out (`VICTORY_RAYMISS_KEEP=1`: run, as before). Without the
-    /// ray-tracing structures nearly every ray the screen-space march does not resolve reaches it,
-    /// and it gives each the sky's light: on floors seen at a grazing angle, a white grain the
-    /// title's denoiser cannot smooth (play session 2026-11-27, the house's parquet). Left out,
-    /// those rays keep what the screen-space passes found. Water's are kept: without them its
-    /// reflections hold earlier frames' bytes.
-    fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        !*KEEP.get_or_init(|| crate::switch::on("VICTORY_RAYMISS_KEEP"))
-            && p.stages.first().and_then(|s| s.shader.ambient) == Some(crate::ambient::Role::Miss)
-            && matches!(self.miss_layer(p), crate::ambient::MISS_OPAQUE | crate::ambient::MISS_ALPHA)
     }
 
     /// The stand-in for the indirect light after a dispatch of `p`
@@ -6551,10 +6536,10 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
-        if kind == DISPATCH && self.sky_miss_left_out(p) {
-            once!("reflections' miss program left out for opaque and transparent surfaces (VICTORY_RAYMISS_KEEP=1 runs it)");
-            return false;
-        }
+        // Always run the title's CS_RayMiss dispatch. When it is skipped,
+        // unresolved screen-space rays retain the previous frame's bytes,
+        // which shows up as colored glitter on glossy surfaces. The title's
+        // following screen-space resolve overwrites the hits it can resolve.
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the

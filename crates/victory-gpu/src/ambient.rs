@@ -59,10 +59,10 @@
 //! light seen on screen; the others go to the structures, find nothing, and
 //! `CS_RayMiss` gives each the sky's light from the sky's cube maps (in a
 //! cutscene frame, capture haze2: 10 to 30 against 0.01 to 0.1 for the room
-//! the eyes and floors are in, and blue). `VICTORY_AMBIENT_SPECULAR` puts in,
-//! right after that program, the same estimate taken along the reflected
-//! direction ([`Role::Miss`]); the screen-space resolve that comes next
-//! still writes what it found over it.
+//! the eyes and floors are in, and blue). A former stand-in for those misses
+//! used the diffuse estimate along the reflected direction; it is disabled
+//! because it introduced unstable colors on glass and glossy surfaces across
+//! scene sizes. The title's own screen-space resolve remains unchanged.
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -259,6 +259,7 @@ struct Specular {
     sky: f32,
 }
 
+#[cfg(test)]
 fn parse_specular(set: &str) -> Option<Specular> {
     let mut parts = set.split(',').map(|t| t.trim().parse::<f32>().ok().filter(|v| v.is_finite()));
     let share = parts.next().flatten().filter(|v| *v > 0.0)?;
@@ -267,8 +268,10 @@ fn parse_specular(set: &str) -> Option<Specular> {
 }
 
 fn specular() -> Option<Specular> {
-    static SET: OnceLock<Option<Specular>> = OnceLock::new();
-    *SET.get_or_init(|| parse_specular(&std::env::var("VICTORY_AMBIENT_SPECULAR").unwrap_or_default()))
+    // The stand-in has produced unstable colors on glass and opaque glossy
+    // surfaces at multiple scene sizes. Keep it off in the renderer itself,
+    // so profile, menu, and environment overrides cannot turn it back on.
+    None
 }
 
 /// `VICTORY_AMBIENT_ONCE=1`: the estimate is one bounce of the light the

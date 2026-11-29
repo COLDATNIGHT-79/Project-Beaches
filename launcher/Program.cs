@@ -2932,8 +2932,8 @@ namespace ProjectBeaches
                     // the previous frame's GPU work, hiding most of its latency.
                     env["VICTORY_REFRESH_FRONT"] = "1";
                     // Allow more flights in-air before settling to eliminate the
-                    // "waiting for flights" / 512-list settle spikes (~42 ms/frame).
-                    env["VICTORY_LATE_WAIT_LISTS"] = "1024";
+                    // "waiting for flights" / list-limit settle spikes.
+                    env["VICTORY_LATE_WAIT_LISTS"] = "1536";
                     // ── VRAM headroom ──
                     if (!fgOn)
                         env["VICTORY_TEXTURE_ROOM_PERCENT"] = string.IsNullOrWhiteSpace(cfg.TextureRoomPercent) ? "80" : cfg.TextureRoomPercent;
@@ -2943,7 +2943,7 @@ namespace ProjectBeaches
                     env["VICTORY_PLACED_ORDER"] = "1";
                     env["VICTORY_PLACED_READS"] = "1";
                     env["VICTORY_CARD_AWAKE"] = "1";
-                    env["VICTORY_CARD_BUFFERS_MIN_KB"] = "64";
+                    env["VICTORY_CARD_BUFFERS_MIN_KB"] = "256";
                     env["VICTORY_INDIRECT_WINDOW"] = "1";
                     env["VICTORY_INDIRECT_BATCH"] = "2";
                     env["VICTORY_UPLOAD_AHEAD"] = "1";

@@ -598,7 +598,26 @@ fn bury(finished: u64) {
         }
         retired.drain(..n).collect()
     };
-    drop(done);
+    static QUEUE: OnceLock<(Mutex<std::collections::VecDeque<Vec<(u64, Retired)>>>, std::sync::Condvar)> = OnceLock::new();
+    let (q, cv) = QUEUE.get_or_init(|| {
+        let pair = (Mutex::new(std::collections::VecDeque::new()), std::sync::Condvar::new());
+        let _ = std::thread::Builder::new().name("victory-bury-drop".into()).spawn(move || {
+            let (q, cv) = QUEUE.get().unwrap();
+            loop {
+                let batch = {
+                    let mut guard = q.lock().unwrap_or_else(|e| e.into_inner());
+                    while guard.is_empty() {
+                        guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    guard.pop_front()
+                };
+                drop(batch);
+            }
+        });
+        pair
+    });
+    q.lock().unwrap_or_else(|e| e.into_inner()).push_back(done);
+    cv.notify_one();
 }
 
 /// Objects [`retire`] dropped at once (no submission was running) and

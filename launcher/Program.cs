@@ -37,7 +37,7 @@ namespace ProjectBeaches
         public bool StrictImports = false;
         public string CacheDir = "";
         public string DataDir = "";
-        public int ConfigVersion = 37;
+        public int ConfigVersion = 41;
          public bool WaitResident = false;
         public bool ClearPipelines = false;
         public bool Precompile = false;
@@ -48,11 +48,11 @@ namespace ProjectBeaches
         public string Preset = "";
 
         // Display, Upscaling & Frame Rate
-        public string OutputRes = "1080to1440";
+        public string OutputRes = "2560x1440";
         public string DisplayMode = "auto";
         public string DlssMode = "quality";
         public string DlssSharpness = "0.45";
-        public string FrameGen = "off";
+        public string FrameGen = "3x";
         public string Fps = "0";
         public bool DebugHud = true;
         public bool Fullscreen = true;
@@ -64,13 +64,13 @@ namespace ProjectBeaches
         // Lighting, Ambient, AO & Ray Tracing
         public bool SsrEnabled = false;
         public bool AmbientOnce = true;
-        public string AmbientLevel = "0.8";
-        public string AmbientAir = "1.5";
-        public string AmbientSpecular = "0.08,0.0";
+        public string AmbientLevel = "0.85";
+        public string AmbientAir = "0.15";
+        public string AmbientSpecular = "off";
         public bool AmbientSpecularAlpha = true;
         public string AmbientSky = "auto";
         public string AmbientReflect = "0.5";
-        public string AmbientShade = "1.0,0.6";
+        public string AmbientShade = "0.2,0.75";
         public string AmbientTint = "1.0,0.98,0.94";
         public bool EnableRays = false;
         public bool BvhQuarantine = false;
@@ -549,6 +549,77 @@ namespace ProjectBeaches
                 g.AmbientOnce = true;
                 g.ConfigVersion = 37;
             }
+            if (g.ConfigVersion < 38)
+            {
+                // Use native 2560x1440 output with DLSS upscaling (avoiding 1080p render/UI scaling mismatch)
+                // and lift crushed dark shadows with brighter ambient fill.
+                g.OutputRes = "2560x1440";
+                g.DlssMode = "quality";
+                g.AmbientOnce = true;
+                g.AmbientLevel = "0.85";
+                g.AmbientAir = "0.15";
+                g.AmbientShade = "0.2,0.75";
+                g.ConfigVersion = 38;
+            }
+            if (g.ConfigVersion < 39)
+            {
+                // Native 4K UI/HUD layout with DLSS Quality (2560x1440 internal -> 4K DLSS)
+                // fixes 1440p HUD/menu scaling without 1080p/Series-S blur, and restores
+                // SyncGpu=false + 3X Frame Gen for smooth FPS.
+                g.ConsoleProfile = "series-x";
+                g.OutputRes = "3840x2160";
+                g.DlssMode = "quality";
+                g.FrameGen = "3x";
+                g.SyncGpu = false;
+                g.AsyncSubmit = true;
+                g.LateWaitLists = "1024";
+                g.CardBuffers = true;
+                g.CardBuffersMinMb = "1";
+                g.CardBuffersMb = "2048";
+                g.TextureRoomPercent = "70";
+                g.AmbientOnce = true;
+                g.AmbientLevel = "0.85";
+                g.AmbientAir = "0.15";
+                g.AmbientSpecular = "0.08,0.0";
+                g.AmbientShade = "0.2,0.75";
+                g.ConfigVersion = 39;
+            }
+            if (g.ConfigVersion < 40)
+            {
+                // Keep max output resolution at native 2560x1440 with DLSS Quality and 3X Frame Gen.
+                g.ConsoleProfile = "series-x";
+                g.OutputRes = "2560x1440";
+                g.DlssMode = "quality";
+                g.FrameGen = "3x";
+                g.SyncGpu = false;
+                g.AsyncSubmit = true;
+                g.LateWaitLists = "1024";
+                g.CardBuffers = true;
+                g.CardBuffersMinMb = "1";
+                g.CardBuffersMb = "2048";
+                g.TextureRoomPercent = "70";
+                g.AmbientOnce = true;
+                g.AmbientLevel = "0.85";
+                g.AmbientAir = "0.15";
+                g.AmbientSpecular = "0.08,0.0";
+                g.AmbientShade = "0.2,0.75";
+                g.ConfigVersion = 40;
+            }
+            if (g.ConfigVersion < 41)
+            {
+                // Disable VICTORY_AMBIENT_SPECULAR stand-in reflections (causes yellow/green/red
+                // glitch textures on glass/windows) and ensure DXR EnableRays is off by default.
+                g.AmbientSpecular = "off";
+                g.EnableRays = false;
+                g.ConfigVersion = 41;
+            }
+            if (g.ConfigVersion < 42)
+            {
+                // The stand-in reflection estimate paints unstable colors on
+                // reflective surfaces. Keep it disabled for existing profiles.
+                g.AmbientSpecular = "off";
+                g.ConfigVersion = 42;
+            }
                        if (g.ConfigVersion < 35)
             {
                 // 35: Apply the VRAM/RAM heaping fixes and force VRAM residency asynchronous mapping.
@@ -574,7 +645,7 @@ namespace ProjectBeaches
             }
             if (string.IsNullOrWhiteSpace(g.ConsoleProfile)) g.ConsoleProfile = "series-x";
             if (string.IsNullOrWhiteSpace(g.UnimplementedMode)) g.UnimplementedMode = "trap";
-            if (string.IsNullOrWhiteSpace(g.OutputRes)) g.OutputRes = "1080to1440";
+            if (string.IsNullOrWhiteSpace(g.OutputRes) || string.Equals(g.OutputRes.Trim(), "1080to1440", StringComparison.OrdinalIgnoreCase)) g.OutputRes = "2560x1440";
             if (string.IsNullOrWhiteSpace(g.DisplayMode)) g.DisplayMode = "auto";
             if (string.IsNullOrWhiteSpace(g.DlssMode)) g.DlssMode = "quality";
             if (string.IsNullOrWhiteSpace(g.DlssSharpness)) g.DlssSharpness = "0.45";
@@ -1875,7 +1946,7 @@ namespace ProjectBeaches
             ((Button)win.FindName("BtnPresetBalanced")).Click += (s, e) =>
             {
                 SetComboValue(CbConsole, "series-x");
-                SetComboValue(CbOutputRes, "1080to1440");
+                SetComboValue(CbOutputRes, "2560x1440");
                 SetComboValue(CbDisplayMode, "auto");
                 SetComboValue(CbDlss, "quality");
                 SetComboValue(CbDlssSharpness, "0.45");
@@ -1888,7 +1959,7 @@ namespace ProjectBeaches
             ((Button)win.FindName("BtnPresetPerf")).Click += (s, e) =>
             {
                 SetComboValue(CbConsole, "series-x");
-                SetComboValue(CbOutputRes, "1080to1440");
+                SetComboValue(CbOutputRes, "2560x1440");
                 SetComboValue(CbDisplayMode, "auto");
                 SetComboValue(CbDlss, "performance");
                 SetComboValue(CbDlssSharpness, "0.45");
@@ -2320,7 +2391,7 @@ namespace ProjectBeaches
 
         private static readonly string[] PresetsConsole = new[] { "series-s", "series-x" };
         private static readonly string[] PresetsUnimpl = new[] { "trap", "zero" };
-        private static readonly string[] PresetsOutputRes = new[] { "1080to1440", "2560x1440", "1920x1080", "3840x2160", "1600x900", "1280x720" };
+        private static readonly string[] PresetsOutputRes = new[] { "2560x1440", "1920x1080", "3840x2160", "1600x900", "1280x720" };
         private static readonly string[] PresetsDisplayMode = new[] { "auto", "1920x1080", "2560x1440", "3840x2160", "1280x720" };
         private static readonly string[] PresetsFps = new[] { "0", "30", "40", "60", "90", "120", "144" };
         private static readonly string[] PresetsDlss = new[] { "quality", "balanced", "performance", "ultra", "dlaa", "auto", "off" };
@@ -2513,7 +2584,7 @@ namespace ProjectBeaches
             g.Precompile = ChkWarm.IsChecked == true;
             g.WarmNoPipelines = ChkWarmNoPipelines.IsChecked == true;
 
-            g.OutputRes = GetComboValue(CbOutputRes, null, "1080to1440");
+            g.OutputRes = GetComboValue(CbOutputRes, null, "2560x1440");
             g.DisplayMode = GetComboValue(CbDisplayMode, null, "auto");
             g.DlssSharpness = GetComboValue(CbDlssSharpness, null, "0.45");
             g.Fps = GetComboValue(CbFps, null, "0");
@@ -2804,15 +2875,16 @@ namespace ProjectBeaches
                         return;
                     }
 
-                    string outTrim = (cfg.OutputRes ?? "1080to1440").Trim();
+                    string outTrim = (cfg.OutputRes ?? "2560x1440").Trim();
                     bool is4k = string.Equals(outTrim, "3840x2160", StringComparison.OrdinalIgnoreCase);
                     bool is1440 = string.Equals(outTrim, "2560x1440", StringComparison.OrdinalIgnoreCase);
                     bool is1080to1440 = string.Equals(outTrim, "1080to1440", StringComparison.OrdinalIgnoreCase);
                     string slMode = (cfg.DlssMode ?? "quality").Trim().ToLowerInvariant();
                     string slMapped = slMode == "ultra" ? "ultraperformance" : slMode;
                     bool dlssOn = slMode != "off";
-                    // All DLSS runs (except explicit 4K) upscale 1920x1080 -> 2560x1440 through the Series X 1440p pipeline.
-                    bool upscale1080to1440 = dlssOn && !is4k;
+                    // Only force 1080p render->1440p when OutputRes is explicitly "1080to1440";
+                    // when OutputRes is "2560x1440", DLSS handles internal upscaling natively.
+                    bool upscale1080to1440 = is1080to1440;
                     string effectiveConsole = (upscale1080to1440 || is1080to1440 || is1440)
                         ? "series-x"
                         : (string.IsNullOrWhiteSpace(cfg.ConsoleProfile) ? "series-x" : cfg.ConsoleProfile.Trim());
@@ -2932,8 +3004,8 @@ namespace ProjectBeaches
                     // the previous frame's GPU work, hiding most of its latency.
                     env["VICTORY_REFRESH_FRONT"] = "1";
                     // Allow more flights in-air before settling to eliminate the
-                    // "waiting for flights" / list-limit settle spikes.
-                    env["VICTORY_LATE_WAIT_LISTS"] = "1536";
+                    // "waiting for flights" / 512-list settle spikes (~42 ms/frame).
+                    env["VICTORY_LATE_WAIT_LISTS"] = "1024";
                     // ── VRAM headroom ──
                     if (!fgOn)
                         env["VICTORY_TEXTURE_ROOM_PERCENT"] = string.IsNullOrWhiteSpace(cfg.TextureRoomPercent) ? "80" : cfg.TextureRoomPercent;
@@ -2943,7 +3015,7 @@ namespace ProjectBeaches
                     env["VICTORY_PLACED_ORDER"] = "1";
                     env["VICTORY_PLACED_READS"] = "1";
                     env["VICTORY_CARD_AWAKE"] = "1";
-                    env["VICTORY_CARD_BUFFERS_MIN_KB"] = "256";
+                    env["VICTORY_CARD_BUFFERS_MIN_KB"] = "64";
                     env["VICTORY_INDIRECT_WINDOW"] = "1";
                     env["VICTORY_INDIRECT_BATCH"] = "2";
                     env["VICTORY_UPLOAD_AHEAD"] = "1";

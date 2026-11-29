@@ -160,7 +160,7 @@ const ABOUT_S_RES: [&str; 3] = [
 /// The note after the first Enter on it: the second one does it.
 const CONFIRM_PRELOAD: &str = "ENTER AGAIN: SAVE, CLOSE THE GAME AND PRELOAD";
 /// The last line of the box: where this build comes from.
-const REPO: &str = "GITHUB.COM/TRUSTNO1-CODER/VICTORY-NVIDIA";
+const REPO: &str = "PROJECT BEACHES // VICTORY RUNTIME";
 const RIM: u32 = 4;
 const UPLOADS: usize = 4;
 
@@ -243,7 +243,7 @@ const ITEMS: &[Item] = &[
     Item { var: FORCE_MFG, label: "FORCE 3X ON RTX 40 (MOD)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
     Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
-    Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
+    Item { var: "VICTORY_PANEL", label: "STATS HUD (F9/F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
@@ -689,11 +689,7 @@ fn fps_line_on() -> &'static AtomicBool {
 
 /// That line: the frames rendered a second and, while frame generation shows more, those shown.
 fn fps_line() -> Option<String> {
-    if !fps_line_on().load(Ordering::Relaxed) {
-        return None;
-    }
-    // The stats panel has that corner (F3), and says the same.
-    if super::panel::shown().load(Ordering::Relaxed) {
+    if super::panel::state().load(Ordering::Relaxed) != 1 {
         return None;
     }
     let fps = f64::from(super::METER_FPS_TENTHS.load(Ordering::Relaxed)) / 10.0;
@@ -740,10 +736,44 @@ static PAD_TOGGLES: AtomicUsize = AtomicUsize::new(0);
 // Invalidate pad events even if a frame has already taken them out of the queue.
 static PAD_GENERATION: AtomicUsize = AtomicUsize::new(0);
 
+/// If the Project Beaches launcher is running, signals its F1 menu event
+/// so the launcher's modern WPF overlay UI is shown instead of the internal text menu.
+fn try_signal_launcher_f1() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenEventA, SetEvent, EVENT_MODIFY_STATE};
+    let name = format!("Local\\ProjectBeaches_F1Menu_{}\0", std::process::id());
+    // SAFETY: OpenEventA / SetEvent / CloseHandle with null-terminated ASCII string.
+    unsafe {
+        let handle = OpenEventA(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if !handle.is_null() {
+            SetEvent(handle);
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the Project Beaches launcher's WPF overlay window is currently open.
+pub(super) fn is_launcher_overlay_open() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenEventA, WaitForSingleObject};
+    // 0x00100000 is Win32 SYNCHRONIZE
+    let name = format!("Local\\ProjectBeaches_MenuOpen_{}\0", std::process::id());
+    // SAFETY: OpenEventA / WaitForSingleObject / CloseHandle with null-terminated ASCII string.
+    unsafe {
+        let handle = OpenEventA(0x00100000, 0, name.as_ptr());
+        if !handle.is_null() {
+            let res = WaitForSingleObject(handle, 0);
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return res == 0; // WAIT_OBJECT_0: event is signaled (menu is open)
+        }
+    }
+    false
+}
+
 /// Whether F1 is open, and whether a controller toggle is queued or being processed.
 pub fn settings_pad_capture() -> (bool, bool) {
     let pending = PAD_TOGGLES.load(Ordering::Acquire) != 0;
-    (crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed), pending)
+    (crate::SETTINGS_MENU_OPEN.load(Ordering::Relaxed) || is_launcher_overlay_open(), pending)
 }
 
 /// Queue a controller action from GameInput's pad sampler. When the pad loses
@@ -986,9 +1016,9 @@ impl Menu {
         let first = at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
         let pad_help = "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS";
         let (title, help) = match crate::settings_pad_mode() {
-            crate::SettingsPadMode::StickShortcut => ("SETTINGS       F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", pad_help),
-            crate::SettingsPadMode::MenuOnly => ("SETTINGS       F1/ESC OR B/CIRCLE CLOSES", pad_help),
-            crate::SettingsPadMode::Off => ("SETTINGS                       F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
+            crate::SettingsPadMode::StickShortcut => ("PROJECT BEACHES    F1/ESC OR L3+R3 OR B/CIRCLE CLOSES", pad_help),
+            crate::SettingsPadMode::MenuOnly => ("PROJECT BEACHES    F1/ESC OR B/CIRCLE CLOSES", pad_help),
+            crate::SettingsPadMode::Off => ("PROJECT BEACHES                    F1 OR ESC CLOSES", "UP/DOWN PICK  LEFT/RIGHT CHANGE  ENTER DOES IT"),
         };
         let mut out = vec![title.to_owned(), help.to_owned(), String::new()];
         for &row in &rows[first..(first + ROWS).min(total)] {
@@ -1180,7 +1210,7 @@ impl Menu {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "VICTORY_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
-            "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
+            "VICTORY_PANEL" => super::panel::set_detailed(value == "1"),
             "VICTORY_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             _ => {}
         }
@@ -1443,6 +1473,9 @@ impl Menu {
                 continue;
             }
             if vk == VK_F1 || (open && vk == VK_ESCAPE) {
+                if vk == VK_F1 && try_signal_launcher_f1() {
+                    continue;
+                }
                 crate::SETTINGS_MENU_OPEN.store(!open && vk == VK_F1, Ordering::Relaxed);
                 self.note.clear();
                 self.picking = false;
@@ -1558,7 +1591,7 @@ impl Menu {
 
     /// Records the copy of the box onto `back` (in the copy-destination state).
     pub(super) fn draw(&mut self, host: &Host, list: &HostList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {
-        if self.failed {
+        if self.failed || is_launcher_overlay_open() {
             return;
         }
         // Closed: the frame-rate line in the top left corner, if it is wanted and there is a rate.

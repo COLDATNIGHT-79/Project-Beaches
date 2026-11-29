@@ -4034,7 +4034,7 @@ impl State {
         }
         // (And what the queue knew of each, `known`: see `Tells`.)
         let (mut due, mut known, census) =
-            before(2, || host.texture_slots_due_known(frame, if baking { 1 << 16 } else { 4096 }));
+            before(2, || host.texture_slots_due_known(frame, if baking { 1 << 16 } else { 8192 }));
         // (Those that are due later after all that are due.)
         let on_time = due.len();
         if baking {
@@ -4068,7 +4068,7 @@ impl State {
         static PASSED: AtomicU64 = AtomicU64::new(0);
         let now = crate::host::now_ms();
         let took = now.saturating_sub(PASSED.swap(now, Ordering::Relaxed)).max(1);
-        let most = (4000 / took).clamp(16, 256);
+        let most = (1000 / took).clamp(8, 60);
         // What a table entry of a texture a shader samples says.
         let sampled = UsedResource {
             kind: ResourceType::Srv,

@@ -3366,10 +3366,10 @@ fn slot_evict_settings() -> Option<(u64, u64, u64)> {
     static S: std::sync::OnceLock<Option<(u64, u64, u64)>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
         let num = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
-        (std::env::var("VICTORY_SLOT_EVICT").is_ok_and(|v| v == "1")).then(|| {
-            let high = num("VICTORY_SLOT_EVICT_PERCENT").unwrap_or(85).clamp(50, 97);
+        std::env::var_os("VICTORY_SLOT_EVICT").is_none_or(|v| v != "0").then(|| {
+            let high = num("VICTORY_SLOT_EVICT_PERCENT").unwrap_or(72).clamp(50, 97);
             let low = num("VICTORY_SLOT_EVICT_LOW_PERCENT").unwrap_or(high.saturating_sub(10)).clamp(40, high - 1);
-            (high, low, num("VICTORY_SLOT_EVICT_MB").unwrap_or(256).clamp(16, 2048) << 20)
+            (high, low, num("VICTORY_SLOT_EVICT_MB").unwrap_or(512).clamp(16, 2048) << 20)
         })
     })
 }
@@ -3486,8 +3486,9 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
         return (0, 0);
     }
     static EVICTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let need = match settings {
-        _ if forced => u64::MAX,
+    static LAST_PERIODIC_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (evict_idle_ms, need) = match settings {
+        _ if forced => (evict_idle_ms, u64::MAX),
         Some(((high, low, cap), [budget, used, ..])) => {
             let room_eff = room_line(budget).saturating_sub(face_headroom_bytes());
             let line_pct = (room_eff * 100 / budget.max(1)).clamp(50, 97);
@@ -3495,12 +3496,24 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
             let low = low.min(high.saturating_sub(6).max(40));
             let used = used.saturating_sub(crate::pool::texture_room());
             let cap = if over_budget { cap.max(768 << 20) } else { cap };
-            let (on, need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
+            let (on, mut need) = slot_plan(EVICTING.load(Relaxed), budget, used, high, low, cap);
             EVICTING.store(on, Relaxed);
             SLOT_STATE[0].store(u64::from(on), Relaxed);
-            need
+            let mut target_idle = evict_idle_ms;
+            if need == 0 && budget > 0 && used >= budget / 100 * 45 {
+                let last = LAST_PERIODIC_MS.load(Relaxed);
+                if now_ms >= last.saturating_add(5_000)
+                    && LAST_PERIODIC_MS
+                        .compare_exchange(last, now_ms, Relaxed, Relaxed)
+                        .is_ok()
+                {
+                    need = 128 << 20;
+                    target_idle = evict_idle_ms.max(20_000);
+                }
+            }
+            (target_idle, need)
         }
-        None => 0,
+        None => (evict_idle_ms, 0),
     };
     if need == 0 {
         return (0, 0);

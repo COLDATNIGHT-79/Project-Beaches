@@ -686,7 +686,11 @@ pub fn run(
     // generation is on (bound as before otherwise).
     let interposed = victory_hle::modules::fidelityfx::Interpose { inner: &with_dlls };
     show(&exe_name, image.bind_imports(&interposed, policy)?);
-    if execute && std::env::var_os("VICTORY_PROMPTS").is_none_or(|mode| mode == "keys") {
+    // The title's own button prompts already follow its active input device.
+    // Replacing the icon movie with keyboard caps at load time prevents that
+    // switch (and shows Enter while a controller is in use), so only do it
+    // when keyboard prompts were explicitly requested.
+    if execute && std::env::var_os("VICTORY_PROMPTS").is_some_and(|mode| mode == "keys") {
         show_keys_in_prompts(&image, build);
     }
     if execute {

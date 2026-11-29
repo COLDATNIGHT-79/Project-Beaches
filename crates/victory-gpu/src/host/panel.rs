@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F7, VK_F8};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F7, VK_F8, VK_F9};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::font::{colours, glyph};
@@ -50,18 +50,55 @@ fn asked() -> bool {
     *ON.get_or_init(|| crate::switch::on("VICTORY_PANEL"))
 }
 
-/// Whether it is shown now.
+/// The stats HUD state:
+/// 0: No stats (completely hidden)
+/// 1: Stats with only FPS (minimal counter)
+/// 2: Detailed stats page (full telemetry)
+pub(super) fn state() -> &'static std::sync::atomic::AtomicU8 {
+    static STATE: OnceLock<std::sync::atomic::AtomicU8> = OnceLock::new();
+    STATE.get_or_init(|| {
+        let initial = if asked() {
+            2
+        } else if std::env::var_os("VICTORY_FPS_LINE").is_some_and(|v| v == "0") {
+            0
+        } else {
+            1
+        };
+        std::sync::atomic::AtomicU8::new(initial)
+    })
+}
+
+/// Cycle to the next stats state: 0 -> 1 -> 2 -> 0.
+pub(super) fn cycle_state() -> u8 {
+    let s = state();
+    let current = s.load(Ordering::Relaxed);
+    let next = (current + 1) % 3;
+    s.store(next, Ordering::Relaxed);
+    shown().store(next == 2, Ordering::Relaxed);
+    next
+}
+
+pub(super) fn set_detailed(on: bool) {
+    state().store(if on { 2 } else { 0 }, Ordering::Relaxed);
+    shown().store(on, Ordering::Relaxed);
+}
+
+/// Whether the detailed stats panel is shown now.
 pub(super) fn shown() -> &'static AtomicBool {
     static SHOWN: OnceLock<AtomicBool> = OnceLock::new();
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }
 
-/// F3 was pressed since the last call, with one of our windows in front.
+/// F9 or F3 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
+    static DOWN_F9: AtomicBool = AtomicBool::new(false);
+    static DOWN_F3: AtomicBool = AtomicBool::new(false);
     // SAFETY: a plain query.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
-    if DOWN.swap(down, Ordering::Relaxed) || !down {
+    let down_f9 = unsafe { GetAsyncKeyState(i32::from(VK_F9)) } < 0;
+    let down_f3 = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
+    let pressed_f9 = !DOWN_F9.swap(down_f9, Ordering::Relaxed) && down_f9;
+    let pressed_f3 = !DOWN_F3.swap(down_f3, Ordering::Relaxed) && down_f3;
+    if !pressed_f9 && !pressed_f3 {
         return false;
     }
     let mut process = 0;
@@ -524,9 +561,9 @@ impl Panel {
             crate::resource::ask_flush(kind);
         }
         if pressed() {
-            shown().fetch_xor(true, Ordering::Relaxed);
+            cycle_state();
         }
-        if !shown().load(Ordering::Relaxed) {
+        if state().load(Ordering::Relaxed) != 2 {
             self.frames = 0;
             return;
         }
@@ -567,7 +604,7 @@ impl Panel {
         (width, height): (u32, u32),
         format: DXGI_FORMAT,
     ) {
-        if !shown().load(Ordering::Relaxed) || self.lines.is_empty() || self.failed {
+        if state().load(Ordering::Relaxed) != 2 || self.lines.is_empty() || self.failed {
             return;
         }
         let began = Instant::now();

@@ -1312,6 +1312,7 @@ fn log_heap_elsewhere() {
         HEAP_ELSEWHERE_OUTSIDE, HEAP_ELSEWHERE_SLOTS, HEAP_ELSEWHERE_WHY, HEAP_LOOKS, HEAP_MADE_AGAIN_NULL,
         HEAP_VIEWS_ELSEWHERE, HEAP_VIEWS_STILL_ELSEWHERE,
     };
+    let mb = |bytes: u64| bytes as f64 / (1 << 20) as f64;
     // Shown kind by found kind (`crate::shadow::copy_kind`).
     let w = |shown: usize, found: usize| HEAP_ELSEWHERE_WHY[shown * 5 + found].load(Relaxed);
     let (looks, passes) = (HEAP_LOOKS[0].load(Relaxed), HEAP_LOOKS[1].load(Relaxed));

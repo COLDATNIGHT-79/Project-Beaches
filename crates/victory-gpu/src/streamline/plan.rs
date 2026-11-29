@@ -108,6 +108,14 @@ pub fn sl_mode_name(mode: u32) -> &'static str {
     }
 }
 
+/// Render size bounds reported by `slDLSSGetOptimalSettings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bounds {
+    pub optimal: [u32; 2],
+    pub min: [u32; 2],
+    pub max: [u32; 2],
+}
+
 /// The DLSS modes tried for a render size, largest render size first.
 pub const MODES: [u32; 6] = [
     abi::DLSS_DLAA,
@@ -118,20 +126,60 @@ pub const MODES: [u32; 6] = [
     abi::DLSS_ULTRA_PERFORMANCE,
 ];
 
+/// Picks the best DLSS mode for `render` -> `output` given per-mode `[optimal, min, max]` bounds.
+/// Never chooses `DLAA` when `render != output`, since NGX rejects `DLAA` upscaling with `0xbad00005`.
+pub fn pick_mode_ranged(render: [u32; 2], output: [u32; 2], bounds: impl Fn(u32) -> Option<Bounds>) -> Option<u32> {
+    if render[0] == 0 || render[1] == 0 || render[0] > output[0] || render[1] > output[1] {
+        return None;
+    }
+    if render == output {
+        if bounds(abi::DLSS_DLAA).is_some() {
+            return Some(abi::DLSS_DLAA);
+        }
+        return bounds(abi::DLSS_MAX_QUALITY).map(|_| abi::DLSS_MAX_QUALITY);
+    }
+    let upscaling: Vec<(u32, Bounds)> = MODES
+        .iter()
+        .copied()
+        .filter(|&mode| mode != abi::DLSS_DLAA)
+        .filter_map(|mode| bounds(mode).map(|b| (mode, b)))
+        .filter(|&(_, b)| b.optimal[0] <= output[0] && b.optimal[1] <= output[1])
+        .collect();
+    if let Some((mode, _)) = upscaling
+        .iter()
+        .copied()
+        .filter(|&(_, b)| b.optimal[0] >= render[0] && b.optimal[1] >= render[1])
+        .min_by_key(|&(_, b)| u64::from(b.optimal[0]) * u64::from(b.optimal[1]))
+    {
+        return Some(mode);
+    }
+    if let Some((mode, _)) = upscaling
+        .iter()
+        .copied()
+        .filter(|&(_, b)| {
+            render[0] >= b.min[0]
+                && render[1] >= b.min[1]
+                && render[0] <= b.max[0]
+                && render[1] <= b.max[1]
+        })
+        .max_by_key(|&(_, b)| u64::from(b.optimal[0]) * u64::from(b.optimal[1]))
+    {
+        return Some(mode);
+    }
+    upscaling
+        .into_iter()
+        .max_by_key(|&(_, b)| u64::from(b.optimal[0]) * u64::from(b.optimal[1]))
+        .map(|(mode, _)| mode)
+}
+
 /// The DLSS mode for a title that renders `render` for an output of
 /// `output`: of the modes whose optimal render size (`optimal`, from the
 /// library) holds `render` (DLSS makes its feature for that size and takes
 /// smaller ones as a sub-rectangle), the one with the smallest.
 pub fn pick_mode(render: [u32; 2], output: [u32; 2], optimal: impl Fn(u32) -> Option<[u32; 2]>) -> Option<u32> {
-    if render[0] == 0 || render[1] == 0 || render[0] > output[0] || render[1] > output[1] {
-        return None;
-    }
-    MODES
-        .iter()
-        .filter_map(|&mode| optimal(mode).map(|size| (mode, size)))
-        .filter(|&(_, size)| size[0] >= render[0] && size[1] >= render[1] && size[0] <= output[0] && size[1] <= output[1])
-        .min_by_key(|&(_, size)| u64::from(size[0]) * u64::from(size[1]))
-        .map(|(mode, _)| mode)
+    pick_mode_ranged(render, output, |mode| {
+        optimal(mode).map(|opt| Bounds { optimal: opt, min: opt, max: opt })
+    })
 }
 
 // FidelityFX API upscale flags (`FFX_UPSCALE_ENABLE_*`).
@@ -379,6 +427,16 @@ mod tests {
         assert_eq!(pick_mode([1280, 720], [1920, 1080], s), Some(abi::DLSS_MAX_QUALITY));
         // A size between modes takes the next larger one.
         assert_eq!(pick_mode([1600, 900], out, optimal_1440p), Some(abi::DLSS_MAX_QUALITY));
+        // 1080p -> 1440p upscaling must NOT pick DLAA (NGX rejects render != output in DLAA mode).
+        let ranged = |mode: u32| {
+            optimal_1440p(mode).map(|opt| Bounds {
+                optimal: opt,
+                min: if mode == abi::DLSS_DLAA { out } else { [853, 480] },
+                max: out,
+            })
+        };
+        assert_eq!(pick_mode_ranged([1920, 1080], out, ranged), Some(abi::DLSS_MAX_QUALITY));
+        assert_eq!(pick_mode_ranged(out, out, ranged), Some(abi::DLSS_DLAA));
         // Nothing for a render larger than the output, or empty.
         assert_eq!(pick_mode([2561, 1440], out, optimal_1440p), None);
         assert_eq!(pick_mode([0, 1440], out, optimal_1440p), None);

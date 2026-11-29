@@ -280,10 +280,10 @@ impl Detached {
     }
 }
 
-/// A host list that has run and waits to be used again, and the bytes of
-/// upload memory it keeps.
+/// A host list that has run and waits to be used again, the bytes of
+/// upload memory it keeps, and when it was put there ([`idle_trim`]).
 #[cfg(windows)]
-struct Idle(crate::host::HostList, u64);
+struct Idle(crate::host::HostList, u64, u64);
 
 // SAFETY: D3D12 objects are free-threaded, and an idle list is touched by
 // nobody until it is taken out again.
@@ -300,11 +300,69 @@ unsafe impl Send for Idle {}
 #[cfg(windows)]
 static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
 
-/// The most host lists kept idle (capped to bound host list & allocator RAM
-/// while still recycling submissions across frames) and the most upload memory
-/// they may keep between them.
+/// The most host lists kept idle (128 were too few: flights land several at
+/// a time, so lists were thrown away and others made in the same frame, with
+/// their preludes and buffers, 12 % of the submitting thread in the opening,
+/// profile cpu-1), and the most upload memory they may keep
+/// between them (a list keeps scratch chunks over a reset only while lists
+/// do not share them, `VICTORY_SCRATCH_POOL=0`).
 #[cfg(windows)]
-const IDLE_MOST: (usize, u64) = (512, 128 << 20);
+const IDLE_MOST: (usize, u64) = (1024, 512 << 20);
+
+// Idle-list trim: memory stack by skornuta (skornuta/victory-memory-stack 57fb136, GPL-3.0),
+// patch 13 (and the idle trim of its base).
+
+/// Idle lists destroyed by [`idle_trim`] since the start.
+#[cfg(windows)]
+pub(crate) static TRIMMED_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// After how many seconds an idle list nobody took is destroyed, with its
+/// command allocators: `VICTORY_LIST_POOL_IDLE_S=<seconds>`, or with
+/// `VICTORY_ALLOCATOR_TRIM` / unified memory its adaptive time (`crate::host::allocator_trim`).
+#[cfg(windows)]
+fn idle_trim() -> Option<u64> {
+    if let Some(s) = std::env::var("VICTORY_LIST_POOL_IDLE_S")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|&s| s > 0)
+    {
+        return Some(s);
+    }
+    crate::host::allocator_trim()
+}
+
+/// Drops idle host lists (and their retained D3D12 command allocators) exceeding
+/// `max_lists`, `max_bytes`, or `max_age_ms`. Called from the once-per-second sweep.
+#[cfg(windows)]
+pub(crate) fn trim_idle(max_lists: usize, max_bytes: u64, max_age_ms: u64) {
+    let now = crate::host::now_ms();
+    let gone: Vec<Idle> = {
+        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        if idle.0.is_empty() {
+            return;
+        }
+        let stale_n = stale(idle.0.iter().map(|i| i.2), now, max_age_ms);
+        let mut drained: Vec<Idle> = idle.0.drain(..stale_n).collect();
+        while idle.0.len() > max_lists || idle.1.saturating_sub(drained.iter().map(|i| i.1).sum::<u64>()) > max_bytes {
+            if idle.0.is_empty() {
+                break;
+            }
+            drained.push(idle.0.remove(0));
+        }
+        let freed_bytes: u64 = drained.iter().map(|i| i.1).sum();
+        idle.1 = idle.1.saturating_sub(freed_bytes);
+        TRIMMED_LISTS.fetch_add(drained.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        drained
+    };
+    drop(gone);
+}
+
+/// How many of the first of `pushed_at` (oldest first) are older than
+/// `max_age` at `now`.
+#[cfg(windows)]
+fn stale(pushed_at: impl Iterator<Item = u64>, now: u64, max_age: u64) -> usize {
+    pushed_at.take_while(|&t| now.saturating_sub(t) > max_age).count()
+}
 
 /// Whether host lists that have run are used again (on by default;
 /// `VICTORY_LIST_POOL=0`: each is made new and thrown away, as before).
@@ -321,13 +379,13 @@ fn fresh_list() -> Option<crate::host::HostList> {
     let idle = {
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         let taken = idle.0.pop();
-        if let Some(Idle(_, bytes)) = &taken {
+        if let Some(Idle(_, bytes, _)) = &taken {
             idle.1 -= bytes;
         }
         taken
     };
     match idle {
-        Some(Idle(list, _)) => Some(list),
+        Some(Idle(list, _, _)) => Some(list),
         None => crate::host::host().and_then(|h| h.new_list().ok()),
     }
 }
@@ -345,7 +403,18 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         // The descriptor slots and the upload memory its commands named.
         drop(_state);
         drop(_uploads);
-        if !ran.contains(&i) || IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= IDLE_MOST.0 {
+        if !ran.contains(&i) {
+            continue;
+        }
+        let (list_cap, bytes_cap) = if crate::residency::unified_enabled() {
+            let (l, b, _) = crate::residency::idle_list_limits(crate::residency::dram_tier());
+            (l.min(IDLE_MOST.0), b.min(IDLE_MOST.1))
+        } else {
+            IDLE_MOST
+        };
+        if IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= list_cap {
+            // Its submission has run: its prelude serves another list.
+            host.give_prelude();
             continue;
         }
         // As the title's reset does: what the list kept for its commands
@@ -353,8 +422,9 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         host.reset();
         let bytes = host.scratch_kept();
         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        if idle.0.len() < IDLE_MOST.0 && idle.1 + bytes <= IDLE_MOST.1 {
-            idle.0.push(Idle(host, bytes));
+        if idle.0.len() < list_cap && idle.1 + bytes <= bytes_cap {
+            let now = crate::host::now_ms();
+            idle.0.push(Idle(host, bytes, now));
             idle.1 += bytes;
         }
     }
@@ -1929,6 +1999,15 @@ mod state {
 
 fn count_draw() {
     DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    DRAWS_EVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Every draw recorded since the start (the warm-up start watches it).
+static DRAWS_EVER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Draws recorded since the start, any kind ([`take_counts`] empties its own count).
+pub(crate) fn draws_ever() -> u64 {
+    DRAWS_EVER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Draws of the kinds the host does not run yet (indirect, mesh), and
@@ -2448,6 +2527,18 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    /// Only the oldest idle lists, those past the age, are stale (memory
+    /// stack by skornuta, skornuta/victory-memory-stack 57fb136, GPL-3.0).
+    #[cfg(windows)]
+    #[test]
+    fn only_the_oldest_idle_lists_are_stale() {
+        assert_eq!(stale([10, 20, 900, 950].into_iter(), 1000, 100), 2);
+        assert_eq!(stale([950u64].into_iter(), 1000, 100), 0);
+        assert_eq!(stale(std::iter::empty(), 1000, 100), 0);
+        // A clock that reads earlier than a push does not make it stale.
+        assert_eq!(stale([2000u64].into_iter(), 1000, 100), 0);
+    }
 
     #[test]
     fn every_inline_command_falls_back_to_the_table() {

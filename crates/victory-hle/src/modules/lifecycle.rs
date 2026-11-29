@@ -14,13 +14,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
-};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{self as wm, HMENU};
-use windows_sys::s;
 use windows_sys::core::{PCSTR, PCWSTR, w};
 
 use crate::{HleModule, hle_export};
@@ -98,7 +94,9 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
     constrained().retain(|&(id, ..)| id != registration);
 }
 
-/// The window procedure a title window had before ours.
+/// The window procedure a title window had before ours. `victory_gpu`'s
+/// `title_window` looks for this property by its name too, to know the
+/// title's window from the others of the process.
 const TITLE_PROC: PCWSTR = w!("victory.wndproc");
 
 /// Fullscreen, the English keyboard and the mouse capture are asked for
@@ -107,139 +105,21 @@ pub(super) fn enabled(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
-pub(super) fn f1_overlay_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_F1_OVERLAY").is_some_and(|v| v == "1"))
-}
-
-fn open_named_event(suffix: &str, access: u32) -> isize {
-    use windows_sys::Win32::System::Threading::OpenEventW;
-    let name: Vec<u16> = format!("Local\\ProjectBeaches_{suffix}_{}\0", std::process::id())
-        .encode_utf16()
-        .collect();
-    // SAFETY: valid NUL-terminated UTF-16 event name.
-    unsafe { OpenEventW(access, 0, name.as_ptr()) as isize }
-}
-
-pub(super) fn menu_open() -> bool {
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    if !f1_overlay_enabled() {
-        return false;
-    }
-    static EVENT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-    let handle = *EVENT.get_or_init(|| open_named_event("MenuOpen", SYNCHRONIZE));
-    if handle == 0 {
-        return false;
-    }
-    // SAFETY: valid Win32 synchronization handle with SYNCHRONIZE access.
-    unsafe { WaitForSingleObject(handle as *mut c_void, 0) == 0 }
-}
-
-pub(super) fn signal_f1_overlay() {
-    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, SetEvent};
-    static EVENT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
-    static LAST_PULSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if !f1_overlay_enabled() {
-        return;
-    }
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let now_ms = START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_millis() as u64;
-    let prev = LAST_PULSE_MS.load(Ordering::Relaxed);
-    if now_ms.saturating_sub(prev) < 220 {
-        return;
-    }
-    if LAST_PULSE_MS
-        .compare_exchange(prev, now_ms, Ordering::SeqCst, Ordering::Relaxed)
-        .is_err()
-    {
-        return;
-    }
-    let handle = *EVENT.get_or_init(|| open_named_event("F1Menu", EVENT_MODIFY_STATE));
-    if handle != 0 {
-        // SAFETY: valid Win32 event handle with EVENT_MODIFY_STATE.
-        unsafe { SetEvent(handle as *mut c_void) };
-    }
-}
-
-/// Enables Per-Monitor V2 DPI awareness so window coordinates and DXGI swap chains
-/// match physical display pixels cleanly for Fullscreen Optimizations / Independent Flip.
-pub fn enable_dpi_awareness() {
-    type SetProcessDpiAwarenessContext = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
-    const PER_MONITOR_AWARE_V2: *mut std::ffi::c_void = (-4isize) as *mut std::ffi::c_void;
-    // SAFETY: called once at process startup on Windows; probes user32 before calling.
-    unsafe {
-        let user32 = GetModuleHandleW(w!("user32.dll"));
-        if !user32.is_null() {
-            if let Some(proc_addr) = GetProcAddress(user32, s!("SetProcessDpiAwarenessContext")) {
-                let set_ctx: SetProcessDpiAwarenessContext = std::mem::transmute(proc_addr);
-                if set_ctx(PER_MONITOR_AWARE_V2) != 0 {
-                    return;
-                }
-            }
-        }
-        wm::SetProcessDPIAware();
-    }
-}
-
-fn fullscreen_bounds(hwnd: HWND) -> (i32, i32, i32, i32) {
-    // SAFETY: `MONITORINFO` is initialized with its exact byte size and `hwnd` is valid.
-    unsafe {
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let (left, top, mon_w, mon_h) = if !monitor.is_null() && GetMonitorInfoW(monitor, &raw mut mi) != 0 {
-            let r = mi.rcMonitor;
-            (r.left, r.top, r.right - r.left, r.bottom - r.top)
-        } else {
-            (0, 0, wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN))
-        };
-        let (width, height) = std::env::var("VICTORY_FULLSCREEN_RES")
-            .ok()
-            .as_deref()
-            .and_then(parse_window_limit)
-            .unwrap_or((mon_w, mon_h));
-        (left, top, width, height)
-    }
-}
-
 fn fullscreen(hwnd: HWND) {
     if !enabled("VICTORY_FULLSCREEN") {
         return;
     }
     // SAFETY: this thread owns the newly created top-level window.
     unsafe {
-        let (left, top, width, height) = fullscreen_bounds(hwnd);
+        let (width, height) = std::env::var("VICTORY_FULLSCREEN_RES")
+            .ok().as_deref().and_then(parse_window_limit)
+            .unwrap_or_else(|| (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)));
         let style = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
         let ex = wm::GetWindowLongW(hwnd, wm::GWL_EXSTYLE) as u32;
-        wm::SetWindowLongW(
-            hwnd,
-            wm::GWL_STYLE,
-            ((style & !(wm::WS_OVERLAPPEDWINDOW | wm::WS_CAPTION | wm::WS_THICKFRAME)) | wm::WS_POPUP) as i32,
-        );
-        wm::SetWindowLongW(
-            hwnd,
-            wm::GWL_EXSTYLE,
-            (ex & !(wm::WS_EX_CLIENTEDGE
-                | wm::WS_EX_WINDOWEDGE
-                | wm::WS_EX_DLGMODALFRAME
-                | wm::WS_EX_STATICEDGE
-                | wm::WS_EX_APPWINDOW)) as i32,
-        );
-        wm::SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            left,
-            top,
-            width,
-            height,
-            wm::SWP_FRAMECHANGED | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE,
-        );
+        wm::SetWindowLongW(hwnd, wm::GWL_STYLE, ((style & !wm::WS_OVERLAPPEDWINDOW) | wm::WS_POPUP) as i32);
+        wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, (ex & !(wm::WS_EX_CLIENTEDGE | wm::WS_EX_WINDOWEDGE | wm::WS_EX_DLGMODALFRAME | wm::WS_EX_STATICEDGE)) as i32);
+        wm::SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, width, height,
+            wm::SWP_FRAMECHANGED | wm::SWP_NOZORDER | wm::SWP_NOACTIVATE);
     }
 }
 
@@ -310,14 +190,6 @@ pub(super) fn captured_mouse_delta() -> Option<(i64, i64)> {
     let mut state = MOUSE_CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: sampling and warping serialize with capture/focus messages.
     unsafe {
-        if menu_open() {
-            if state.window != 0 {
-                wm::ClipCursor(std::ptr::null());
-                for _ in 0..state.hidden { wm::ShowCursor(1); }
-                *state = MouseCapture::default();
-            }
-            return None;
-        }
         if state.window == 0 || wm::GetForegroundWindow() as usize != state.window { return None; }
         let mut point = POINT::default();
         if wm::GetCursorPos(&mut point) == 0 { state.reference = None; return None; }
@@ -334,6 +206,24 @@ fn mouse_motion(reference: &mut Option<(i32, i32)>, point: (i32, i32), warped: O
         (i64::from(point.0) - i64::from(x), i64::from(point.1) - i64::from(y)));
     *reference = Some(warped.unwrap_or(point));
     delta
+}
+
+/// Enables Per-Monitor V2 DPI awareness when running under a host DPI-aware launcher.
+pub fn enable_dpi_awareness() {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::s;
+    type SetProcessDpiAwarenessContext = unsafe extern "system" fn(*mut c_void) -> i32;
+    const PER_MONITOR_AWARE_V2: *mut c_void = (-4isize) as *mut c_void;
+    // SAFETY: probes user32 before calling once at process startup.
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll"));
+        if !user32.is_null()
+            && let Some(proc_addr) = GetProcAddress(user32, s!("SetProcessDpiAwarenessContext"))
+        {
+            let set_ctx: SetProcessDpiAwarenessContext = std::mem::transmute(proc_addr);
+            let _ = set_ctx(PER_MONITOR_AWARE_V2);
+        }
+    }
 }
 
 fn window_title_override(parent: HWND) -> Option<&'static str> {
@@ -416,9 +306,6 @@ pub extern "system" fn CreateWindowExA(
 /// chain stretches). `VICTORY_WINDOW_MAX=WIDTHxHEIGHT` applies a smaller
 /// limit without changing the title's render targets.
 fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
-    if enabled("VICTORY_FULLSCREEN") && parent.is_null() {
-        return fullscreen_bounds(std::ptr::null_mut());
-    }
     let mut area = RECT::default();
     // SAFETY: `area` receives the primary monitor's work area.
     let known =
@@ -516,13 +403,17 @@ extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if (message == wm::WM_KEYDOWN || message == wm::WM_SYSKEYDOWN)
-        && wparam == 0x70
-        && (lparam & (1 << 30)) == 0
-        && f1_overlay_enabled()
+    if message == wm::WM_SETCURSOR
+        && (lparam as u16) == wm::HTCLIENT as u16
+        && super::gameinput::mnk::enabled()
+        && unsafe { wm::GetForegroundWindow() } == hwnd
     {
-        signal_f1_overlay();
-        return 0;
+        // F1 open: the arrow, for the mouse is free then.
+        let menu = victory_gpu::SETTINGS_MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            wm::SetCursor(if menu { wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW) } else { std::ptr::null_mut() })
+        };
+        return 1;
     }
     if message == wm::WM_SETFOCUS {
         english_input();
@@ -531,7 +422,6 @@ extern "system" fn window_proc(
         wm::WM_KILLFOCUS | wm::WM_NCDESTROY => capture_mouse(hwnd, false),
         wm::WM_ACTIVATE => capture_mouse(hwnd, wparam & 0xffff != wm::WA_INACTIVE as usize),
         wm::WM_SETFOCUS | wm::WM_MOVE | wm::WM_SIZE => capture_mouse(hwnd, true),
-        wm::WM_DISPLAYCHANGE => fullscreen(hwnd),
         _ => {}
     }
     // A user close (close button, Alt+F4, window or taskbar menu); a
@@ -665,6 +555,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // A pad left rumbling would run on until it is switched off.
+    crate::modules::gameinput::stop_rumble();
     // Compiled host pipelines kept for the next run.
     #[cfg(windows)]
     victory_gpu::pipeline::save_pipeline_cache();

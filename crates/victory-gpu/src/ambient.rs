@@ -87,7 +87,7 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
 }
 
 /// `CS_RayMiss_` and the eight hex digits of a variant's hash.
-pub(crate) fn is_miss(container: &[u8]) -> bool {
+fn is_miss(container: &[u8]) -> bool {
     const NAME: &[u8] = b"CS_RayMiss_";
     container.windows(NAME.len() + 9).any(|w| {
         w.starts_with(NAME) && w[NAME.len()..NAME.len() + 8].iter().all(u8::is_ascii_hexdigit) && w[NAME.len() + 8] == b'_'
@@ -263,7 +263,13 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    
+    // BOTTLENECK FIX: If the scene changed drastically (e.g. fast travel, cutscene skip),
+    // the difference between 'now' and 'was' will be massive. Snap instantly.
+    float diff = abs(length(now) - length(was.rgb));
+    float rate = diff > 5.0 ? 1.0 : follow; 
+    
+    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, rate) : now, 1.0);
 }
 #endif
 
@@ -374,11 +380,11 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
         sum += wgt;
     }
     float3 all = float3(sr.w, sg.w, sb.w) / sum;
-    // Compress sunlit window/sky HDR spikes smoothly before scaling so indoor
-    // floors, tables, and glossy surfaces keep natural tone instead of white glare.
-    float3 found = max(all + 0.5 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum, 0.0);
-    found = found / (1.0 + dot(found, LUMA) * 0.8);
-    found *= level;
+    // Radiance from the first moments: three times the direction's share
+    // for an even spread of directions, a little less for a smooth image.
+    float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
+    found = clamp(found, 0.1 * all, 3.0 * all);
+    found = lerp(found, cells[CELLS].rgb, 0.2) * level;
     found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = reflected[at.xy];
     was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
@@ -463,19 +469,22 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 was = unpack(light[p]);
     // Magenta/violet garbage the probes' memory held (green far under red and
     // blue): dropped, as VIctory-Belobug-AMD does (ambient.rs, "Filter magenta
-    // garbage probes"). Seen on an RTX 5080 as a purple-blue glow on a lit
-    // sheet of paper in the prison cell; not an AMD-only fault.
-    if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
-    // And the bluer kind of it (blue over 2.5x green and over red): left as
+    // garbage probes"). Filter both `was` and `found` to prevent purple glare
+    // on objects and vegetation.
+    if (found.g < 0.65 * min(found.r, found.b) && max(found.r, found.b) > 0.015) found = 0.0;
+    if (found.b > 1.8 * found.g && found.b > found.r && found.b > 0.015) found = 0.0;
+    if (was.g < 0.65 * min(was.r, was.b) && max(was.r, was.b) > 0.015) was = 0.0;
+    // And the bluer kind of it (blue over 1.8x green and over red): left as
     // a faint violet by the line above. The sky's light keeps green above
     // 0.4x blue, sunsets keep blue low, so neither is touched.
-    if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+    if (was.b > 1.8 * was.g && was.b > was.r && was.b > 0.015) was = 0.0;
     // What the program left counts as far as it can be true: the sky's light
     // outdoors, not the blocks of other memory.
     float top = max(dot(found, LUMA) * most, 1e-6);
     float has = dot(was, LUMA);
     was *= min(1.0, top / max(has, 1e-6));
     float3 now = max(was, found);
+    now = clamp(now, 0.0, 5000.0);
     light[p] = pack(now);
     if (once > 0.0) {
         // At the places the next keep reads, the share of the light that is
@@ -722,7 +731,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[6] = views.depth_size[0];
     words[7] = views.depth_size[1];
     words[8] = 0.04f32.to_bits();
-    words[9] = 2.0f32.to_bits();
+    words[9] = 4.0f32.to_bits();
     words[10] = air().to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     let l = &list.list;

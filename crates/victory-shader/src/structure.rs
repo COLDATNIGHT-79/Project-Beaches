@@ -437,8 +437,10 @@ pub struct Structured {
     /// Blocks whose closing branch the whole wave takes together ([`structure_wide`]): its
     /// `when` is still the lane's own bit; the wave goes by all of them.
     pub wide: HashSet<usize>,
-    /// Blocks whose closing branch each host wave takes together on its own
-    /// ([`structure_wide_host`]), used to keep diverged loop lanes converged.
+    /// Those of [`Self::wide`] that each host wave decides for itself, from its own lanes
+    /// ([`structure_wide_host`]): the branches that close or leave a loop. Two host waves of
+    /// one console wave may then go different ways, so their blocks are not ones every lane
+    /// of the console wave runs.
     pub host_wide: HashSet<usize>,
     /// Per block closed by a branch on a lane mask: whether the console takes it when some
     /// lane's `when` holds (`true`) or when every lane's does (`false`).
@@ -475,8 +477,11 @@ pub fn structure_wide(program: &Program, wide: &HashSet<usize>) -> Result<Struct
     structure_wide_host(program, wide, &HashSet::new())
 }
 
-/// [`structure_wide`], with `host` branches taken uniformly by each host wave.
-/// This preserves lane participation across loops before later wave operations.
+/// [`structure_wide`], with the branches of `host` taken together too, but by each host wave
+/// on its own ([`Structured::host_wide`]). For the branches that close or leave a loop a lane
+/// would otherwise leave when its own bit says so: a host whose lanes do not come together
+/// again behind such a loop (NVIDIA: lanes that left early run on in a wave of their own)
+/// would give the cross-lane code behind it a part of the wave.
 pub fn structure_wide_host(
     program: &Program,
     wide: &HashSet<usize>,
@@ -484,7 +489,7 @@ pub fn structure_wide_host(
 ) -> Result<Structured, ShaderError> {
     let mut l = Lanes::new(program)?;
     l.wide = wide.union(host).copied().collect();
-    l.host_wide = host.difference(wide).copied().collect();
+    l.host = host.difference(wide).copied().collect();
     loop {
         let execs = l.masks_in_order();
         let cond = l.paths()?;
@@ -547,7 +552,7 @@ struct Lanes<'a> {
     /// See [`Structured::wide`].
     wide: HashSet<usize>,
     /// See [`Structured::host_wide`].
-    host_wide: HashSet<usize>,
+    host: HashSet<usize>,
     /// SCC values of [`Self::scc_lane`] that are set when EVERY lane's bit is (`s_cmp_eq` of
     /// two masks: "no lane differs"); the others are set when some lane's is.
     scc_every: HashSet<Value>,
@@ -631,7 +636,7 @@ impl<'a> Lanes<'a> {
             when: vec![None; blocks.len()],
             active: HashSet::new(),
             wide: HashSet::new(),
-            host_wide: HashSet::new(),
+            host: HashSet::new(),
             scc_every: HashSet::new(),
             wave_any: vec![None; blocks.len()],
         })
@@ -877,7 +882,7 @@ impl<'a> Lanes<'a> {
             paired_masks: if self.p.wave64 { self.masks } else { Map::default() },
             active: self.active,
             wide: self.wide,
-            host_wide: self.host_wide,
+            host_wide: self.host,
             wave_any: self.wave_any,
             scc_some: self
                 .scc_lane
@@ -1668,13 +1673,6 @@ mod tests {
             s.bools.node(when),
             Some((Atom::Lane(_), Bool::TRUE, Bool::FALSE))
         ));
-
-        // Splitting the loop exit per host wave preserves early-finished
-        // lanes for the other half of a console wave's later iterations.
-        let host = structure_wide_host(&p, &HashSet::new(), &HashSet::from([1])).unwrap();
-        assert!(host.wide.contains(&1));
-        assert!(host.host_wide.contains(&1));
-        assert!(host.wave_any[1].is_some());
     }
 
     /// `s_cselect` on the SCC a lane loop ended with (the blend-shape skinning

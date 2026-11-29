@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F9};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 use super::font::{colours, glyph};
@@ -48,12 +48,16 @@ pub(super) fn shown() -> &'static AtomicBool {
     SHOWN.get_or_init(|| AtomicBool::new(asked()))
 }
 
-/// F3 was pressed since the last call, with one of our windows in front.
+/// F3 or F9 was pressed since the last call, with one of our windows in front.
 fn pressed() -> bool {
-    static DOWN: AtomicBool = AtomicBool::new(false);
-    // SAFETY: a plain query.
-    let down = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
-    if DOWN.swap(down, Ordering::Relaxed) || !down {
+    static DOWN_F3: AtomicBool = AtomicBool::new(false);
+    static DOWN_F9: AtomicBool = AtomicBool::new(false);
+    // SAFETY: plain key-state queries.
+    let f3 = unsafe { GetAsyncKeyState(i32::from(VK_F3)) } < 0;
+    let f9 = unsafe { GetAsyncKeyState(i32::from(VK_F9)) } < 0;
+    let f3_edge = !DOWN_F3.swap(f3, Ordering::Relaxed) && f3;
+    let f9_edge = !DOWN_F9.swap(f9, Ordering::Relaxed) && f9;
+    if !f3_edge && !f9_edge {
         return false;
     }
     let mut process = 0;
@@ -77,10 +81,9 @@ const fn size(shape: Shape, scale: u32) -> (u32, u32) {
     ((shape.columns * CELL.0 + 2 * RIM) * scale, (shape.lines * CELL.1 + 2 * RIM) * scale)
 }
 
-/// Pixels to a dot for a picture that high: capped at 2x so the debug box
-/// stays compact and legible at 1440p and 4K.
+/// Pixels to a dot for a picture that high: 1x up to 1440p, 2x at 4K.
 fn scale(height: u32) -> u32 {
-    (height / 1080).clamp(1, 2)
+    (height / 1080).max(1)
 }
 
 /// Whether a dot of the picture of `lines` is white.
@@ -423,7 +426,10 @@ pub(super) struct Notice {
 
 impl Notice {
     pub(super) fn new() -> Notice {
-        let lines: Vec<String> = crate::streamline::notice().into_iter().map(|l| l.to_ascii_uppercase()).collect();
+        // The first start of a new victory.exe says first that it restarts by itself (menu.rs).
+        let warmup = super::menu::warmup_seconds().map(super::menu::warmup_notice).unwrap_or_default();
+        let lines: Vec<String> =
+            warmup.into_iter().chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
         let columns = lines.iter().map(|l| l.len() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
         let shape = Shape { columns, lines: lines.len() as u32 };
         Notice { done: lines.is_empty(), lines, shape, since: None, buffers: None, written: false }

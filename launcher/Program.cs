@@ -37,7 +37,8 @@ namespace ProjectBeaches
         public bool StrictImports = false;
         public string CacheDir = "";
         public string DataDir = "";
-        public int ConfigVersion = 27;
+        public int ConfigVersion = 37;
+         public bool WaitResident = false;
         public bool ClearPipelines = false;
         public bool Precompile = false;
         public string WarmJobs = "";
@@ -47,7 +48,7 @@ namespace ProjectBeaches
         public string Preset = "";
 
         // Display, Upscaling & Frame Rate
-        public string OutputRes = "2560x1440";
+        public string OutputRes = "1080to1440";
         public string DisplayMode = "auto";
         public string DlssMode = "quality";
         public string DlssSharpness = "0.45";
@@ -62,6 +63,7 @@ namespace ProjectBeaches
 
         // Lighting, Ambient, AO & Ray Tracing
         public bool SsrEnabled = false;
+        public bool AmbientOnce = true;
         public string AmbientLevel = "0.8";
         public string AmbientAir = "1.5";
         public string AmbientSpecular = "0.08,0.0";
@@ -78,7 +80,7 @@ namespace ProjectBeaches
         public bool CardBuffers = true;
         public string CardBuffersMinMb = "1";
         public string CardBuffersMb = "1024";
-        public string CardWindowsMb = "0";
+        public string CardWindowsMb = "1024";
         public string TextureBudgetMb = "";
         public string TextureRoomPercent = "72";
         public string TextureStageMb = "256";
@@ -111,7 +113,7 @@ namespace ProjectBeaches
         public string PipelineWorkers = "";
         public string DstorageStagingMb = "256";
         public bool ShaderOpt = true;
-        public bool WaveWhy = true;
+        public bool WaveWhy = false;
         public bool WaterLight = false;
         public bool EarlyDepth = true;
         public bool ThreadTicket = true;
@@ -119,7 +121,7 @@ namespace ProjectBeaches
 
         // Diagnostics & Extra Environment Overrides
         public string LogFilter = "info";
-        public bool MemProfile = true;
+        public bool MemProfile = false;
         public bool D3d12Debug = false;
         public bool D3d12Gbv = false;
         public bool D3d12Dred = false;
@@ -182,7 +184,7 @@ namespace ProjectBeaches
 
         // Settings controls: Lighting & RT
         private static ComboBox CbAmbientLevel, CbAmbientAir, CbAmbientSpecular, CbAmbientShade;
-        private static CheckBox ChkSsrEnabled, ChkAmbientSpecularAlpha, ChkRays, ChkBvhQuarantine;
+        private static CheckBox ChkSsrEnabled, ChkAmbientOnce, ChkAmbientSpecularAlpha, ChkRays, ChkBvhQuarantine;
 
         // Settings controls: Memory & Textures
         private static ComboBox CbPcMemGb, CbCardMinMb, CbCardMb, CbCardWinMb, CbTexBudgetMb, CbTexRoomPct, CbTexStageMb, CbTexStageMs, CbTexGateS, CbEarlyTexMs, CbTexSweep, CbGpuUpload;
@@ -454,59 +456,112 @@ namespace ProjectBeaches
                 g.FillWorkers = "12";
                 g.ConfigVersion = 25;
             }
-            if (g.ConfigVersion < 27)
+            if (g.ConfigVersion < 26)
             {
-                // 1440p Series S default + 88% texture headroom (prevents 51%-VRAM eviction thrash) + SSR disabled.
+                // Switch default to Xbox Series S profile + SSR disabled (toggleable) for 30+ FPS target.
                 g.ConsoleProfile = "series-s";
                 g.SsrEnabled = false;
-                g.OutputRes = "2560x1440";
+                g.OutputRes = "1920x1080";
                 g.DisplayMode = "auto";
                 g.DlssMode = "quality";
-                g.TextureRoomPercent = "88";
                 g.TextureStageMs = "16";
                 g.EarlyTexturesMs = "12";
-                g.ConfigVersion = 27;
+                g.ConfigVersion = 26;
             }
-            if (g.ConfigVersion < 28)
+            if (g.ConfigVersion < 32)
             {
+                // 1440p @ 30-40+ FPS: move vertex/index/constant windows to VRAM (1024 MiB instead of 0 PCIe),
+                // keep 72% texture headroom + 1024 MiB card buffers to stop RAM/VRAM thrashing, keep DLSS active
+                // to avoid 30-pass FFX FSR4 NewBE fallback, keep calm alpha reflections for glasses, and turn
+                // heavy diagnostic telemetry (MemProfile/WaveWhy) off by default.
+                g.OutputRes = "2560x1440";
                 g.FullscreenOpt = true;
-            if (g.ConfigVersion < 29)
-            {
-                    // Fix black water (ambient specular feeds water surface even with SSR off),
-                    // ghosting on glasses (DLSS Preset K = Transformer neural net, stable reflections),
-                    // and blurry image (balanced at 1440p = 835p internal instead of quality's 960p).
-                    g.DlssMode = "balanced";
-                    g.DlssSharpness = "0.60";
-                    g.AmbientSpecular = "0.08,0.0";
-                    g.WaterLight = true;
-                    g.ConfigVersion = 29;
-            }
-            if (g.ConfigVersion < 30)
-            {
-                // Disable WaterLight (fixes black/white water tile artifacts and saves ~15 ms GPU/frame),
-                // restore default DLSS preset + quality mode (fixes glass ghosting & 835p blur),
-                // and reduce TextureRoomPercent/CardBuffersMb to stop 4.7 GB Shared VRAM PCIe spill.
-                g.WaterLight = false;
-                g.DlssMode = "quality";
-                g.DlssSharpness = "0.45";
-                g.TextureRoomPercent = "72";
-                g.CardBuffersMb = "1024";
-                g.ConfigVersion = 30;
-            }
-            }
-            if (g.ConfigVersion < 30)
-            {
-                // Keep water/glass miss rays lit even with SSR disabled. Their
-                // alpha layer uses opaque depth, so the fallback remains user-toggleable.
+                if (string.IsNullOrWhiteSpace(g.DlssMode) || string.Equals(g.DlssMode, "off", StringComparison.OrdinalIgnoreCase))
+                    g.DlssMode = string.Equals(g.ConsoleProfile, "series-s", StringComparison.OrdinalIgnoreCase) ? "quality" : "balanced";
+                g.SsrEnabled = false;
+                g.AmbientSpecular = "0.08,0.0";
                 g.AmbientSpecularAlpha = true;
-                g.ConfigVersion = 30;
+                g.CardWindowsMb = "1024";
+                g.CardBuffersMb = "1024";
+                g.CardBuffersMinMb = "1";
+                g.TextureRoomPercent = "72";
+                g.TextureStageMs = "16";
+                g.EarlyTexturesMs = "12";
+                g.MemProfile = false;
+                g.WaveWhy = false;
+                g.ConfigVersion = 32;
             }
-            if (g.ConfigVersion < 31)
+            if (g.ConfigVersion < 33)
             {
-                // Wave-converged loops and first-thread LDS setup now make the
-                // tiled water-light passes safe on 32-lane GPUs.
-                g.WaterLight = true;
-                g.ConfigVersion = 31;
+                // Default all DLSS runs to 1080p -> 1440p upscaling.
+                g.ConsoleProfile = "series-x";
+                g.OutputRes = "1080to1440";
+                if (string.IsNullOrWhiteSpace(g.DlssMode) || string.Equals(g.DlssMode, "off", StringComparison.OrdinalIgnoreCase))
+                    g.DlssMode = "quality";
+                g.ConfigVersion = 33;
+            }
+            if (g.ConfigVersion < 34)
+            {
+                // Use Xbox Series S profile + SSR disabled + 80% texture room headroom for 40-50 FPS target.
+                g.ConsoleProfile = "series-s";
+                g.SsrEnabled = false;
+                g.OutputRes = "1080to1440";
+                if (string.IsNullOrWhiteSpace(g.DlssMode) || string.Equals(g.DlssMode, "off", StringComparison.OrdinalIgnoreCase))
+                    g.DlssMode = "quality";
+                g.TextureRoomPercent = "75";
+                g.ConfigVersion = 34;
+            }
+            if (g.ConfigVersion < 35)
+            {
+                // Blackwell RTX 50-series 3X Multi Frame Gen, ~7 GB VRAM / ~19 GB RAM targets,
+                // SSR disabled, and single-bounce lighting (`AmbientOnce`) to stop scene light explosions.
+                g.ConsoleProfile = "series-s";
+                g.SsrEnabled = false;
+                g.AmbientOnce = true;
+                g.OutputRes = "1080to1440";
+                g.DlssMode = "quality";
+                g.FrameGen = "3x";
+                g.TextureRoomPercent = "54";
+                g.CardBuffersMb = "1024";
+                g.TextureStageMb = "128";
+                g.DstorageStagingMb = "128";
+                g.ConfigVersion = 35;
+            }
+            if (g.ConfigVersion < 36)
+            {
+                // Restore enough VRAM texture room (70%) + 1536 MiB card buffers so nearby
+                // textures always upload (`so_far=75000` room starvation fixed) and CPU snapshots stay 0 ms.
+                g.TextureRoomPercent = "70";
+                g.CardBuffersMb = "1536";
+                g.ConfigVersion = 36;
+            }
+            if (g.ConfigVersion < 37)
+            {
+                // Clear legacy SyncGpu=true stall, enable Blackwell 3X Multi Frame Gen,
+                // and set AmbientSpecular sky=0 to eliminate purple probe glare.
+                g.SyncGpu = false;
+                g.AsyncSubmit = true;
+                g.FrameGen = "3x";
+                g.AmbientSpecular = "0.08,0.0";
+                g.OutputRes = "1080to1440";
+                g.DlssMode = "quality";
+                g.SsrEnabled = false;
+                g.AmbientOnce = true;
+                g.ConfigVersion = 37;
+            }
+                       if (g.ConfigVersion < 35)
+            {
+                // 35: Apply the VRAM/RAM heaping fixes and force VRAM residency asynchronous mapping.
+                g.CardBuffers = true;
+                g.CardBuffersMinMb = "1";
+                g.CardBuffersMb = "1024";
+                g.CardWindowsMb = "1024";
+                g.TextureRoomPercent = "75";
+                g.DstorageStagingMb = "512"; // Bumped from 256 to prevent cutscene deadlocks
+                g.SsrEnabled = false;        // Make sure SSR is off
+                g.AsyncSubmit = true;
+                g.WaitResident = false;      // Fixes the 3 FPS scene-load stall
+                g.ConfigVersion = 35;        // <--- Bump this to 35!
             }
             if (!string.IsNullOrWhiteSpace(g.Preset))
             {
@@ -517,9 +572,9 @@ namespace ProjectBeaches
                 }
                 g.Preset = "";
             }
-            if (string.IsNullOrWhiteSpace(g.ConsoleProfile)) g.ConsoleProfile = "series-s";
+            if (string.IsNullOrWhiteSpace(g.ConsoleProfile)) g.ConsoleProfile = "series-x";
             if (string.IsNullOrWhiteSpace(g.UnimplementedMode)) g.UnimplementedMode = "trap";
-            if (string.IsNullOrWhiteSpace(g.OutputRes)) g.OutputRes = "2560x1440";
+            if (string.IsNullOrWhiteSpace(g.OutputRes)) g.OutputRes = "1080to1440";
             if (string.IsNullOrWhiteSpace(g.DisplayMode)) g.DisplayMode = "auto";
             if (string.IsNullOrWhiteSpace(g.DlssMode)) g.DlssMode = "quality";
             if (string.IsNullOrWhiteSpace(g.DlssSharpness)) g.DlssSharpness = "0.45";
@@ -532,9 +587,9 @@ namespace ProjectBeaches
             if (g.LeaveOut == null) g.LeaveOut = "02384a60fda6f2d0,731a39171b568298";
             if (string.IsNullOrWhiteSpace(g.PcMemoryGb)) g.PcMemoryGb = "32";
             if (string.IsNullOrWhiteSpace(g.CardBuffersMinMb)) g.CardBuffersMinMb = "1";
-            if (string.IsNullOrWhiteSpace(g.CardBuffersMb)) g.CardBuffersMb = "2048";
-            if (string.IsNullOrWhiteSpace(g.CardWindowsMb)) g.CardWindowsMb = "0";
-            if (string.IsNullOrWhiteSpace(g.TextureRoomPercent)) g.TextureRoomPercent = "88";
+            if (string.IsNullOrWhiteSpace(g.CardBuffersMb)) g.CardBuffersMb = "1024";
+            if (string.IsNullOrWhiteSpace(g.CardWindowsMb)) g.CardWindowsMb = "1024";
+            if (string.IsNullOrWhiteSpace(g.TextureRoomPercent)) g.TextureRoomPercent = "72";
             if (string.IsNullOrWhiteSpace(g.TextureStageMb)) g.TextureStageMb = "256";
             if (string.IsNullOrWhiteSpace(g.TextureStageMs)) g.TextureStageMs = "16";
             if (string.IsNullOrWhiteSpace(g.TextureGateS)) g.TextureGateS = "120";
@@ -1265,8 +1320,9 @@ namespace ProjectBeaches
                                                 </StackPanel>
                                             </Grid>
                                             <WrapPanel Margin='0,12,0,0'>
-                                                <CheckBox x:Name='ChkSsrEnabled' Style='{StaticResource ToggleSwitch}' Content='Enable Screen-Space Reflections / SSR (VICTORY_SSR)' Margin='0,0,18,6'/>
-                                                <CheckBox x:Name='ChkAmbientSpecularAlpha' Style='{StaticResource ToggleSwitch}' Content='Specular Stand-In on Alpha/Glass (VICTORY_AMBIENT_SPECULAR_ALPHA)' Margin='0,0,18,6'/>
+                                                <CheckBox x:Name='ChkSsrEnabled' Style='{StaticResource ToggleSwitch}' Content='Screen-Space Reflections (SSR)' Margin='0,0,18,6'/>
+                                                <CheckBox x:Name='ChkAmbientOnce' Style='{StaticResource ToggleSwitch}' Content='Single-Bounce Light (Prevent Scene Flash)' Margin='0,0,18,6'/>
+                                                <CheckBox x:Name='ChkAmbientSpecularAlpha' Style='{StaticResource ToggleSwitch}' Content='Glass &amp; Alpha Specular' Margin='0,0,18,6'/>
                                                 <CheckBox x:Name='ChkRays' Style='{StaticResource ToggleSwitch}' Content='Enable Ray Tracing (BVH + ActivateRays + RT Resolve)' Margin='0,0,18,6'/>
                                                 <CheckBox x:Name='ChkBvhQuarantine' Style='{StaticResource ToggleSwitch}' Content='BVH Quarantine (VICTORY_BVH_QUARANTINE)' Margin='0,0,0,6'/>
                                             </WrapPanel>
@@ -1652,6 +1708,7 @@ namespace ProjectBeaches
             CbAmbientSpecular = (ComboBox)win.FindName("CbAmbientSpecular");
             CbAmbientShade = (ComboBox)win.FindName("CbAmbientShade");
             ChkSsrEnabled = (CheckBox)win.FindName("ChkSsrEnabled");
+            ChkAmbientOnce = (CheckBox)win.FindName("ChkAmbientOnce");
             ChkAmbientSpecularAlpha = (CheckBox)win.FindName("ChkAmbientSpecularAlpha");
             ChkRays = (CheckBox)win.FindName("ChkRays");
             ChkBvhQuarantine = (CheckBox)win.FindName("ChkBvhQuarantine");
@@ -1817,8 +1874,8 @@ namespace ProjectBeaches
             // Quick presets write to UI fields of the active game only
             ((Button)win.FindName("BtnPresetBalanced")).Click += (s, e) =>
             {
-                SetComboValue(CbConsole, "series-s");
-                SetComboValue(CbOutputRes, "1920x1080");
+                SetComboValue(CbConsole, "series-x");
+                SetComboValue(CbOutputRes, "1080to1440");
                 SetComboValue(CbDisplayMode, "auto");
                 SetComboValue(CbDlss, "quality");
                 SetComboValue(CbDlssSharpness, "0.45");
@@ -1830,11 +1887,11 @@ namespace ProjectBeaches
             };
             ((Button)win.FindName("BtnPresetPerf")).Click += (s, e) =>
             {
-                SetComboValue(CbConsole, "series-s");
-                SetComboValue(CbOutputRes, "2560x1440");
+                SetComboValue(CbConsole, "series-x");
+                SetComboValue(CbOutputRes, "1080to1440");
                 SetComboValue(CbDisplayMode, "auto");
                 SetComboValue(CbDlss, "performance");
-                SetComboValue(CbDlssSharpness, "0.50");
+                SetComboValue(CbDlssSharpness, "0.45");
                 SetComboValue(CbFrameGen, "off");
                 SetComboValue(CbFps, "0");
                 SetComboValue(CbAmbientLevel, "0.8");
@@ -2263,7 +2320,7 @@ namespace ProjectBeaches
 
         private static readonly string[] PresetsConsole = new[] { "series-s", "series-x" };
         private static readonly string[] PresetsUnimpl = new[] { "trap", "zero" };
-        private static readonly string[] PresetsOutputRes = new[] { "1920x1080", "2560x1440", "3840x2160", "1600x900", "1280x720" };
+        private static readonly string[] PresetsOutputRes = new[] { "1080to1440", "2560x1440", "1920x1080", "3840x2160", "1600x900", "1280x720" };
         private static readonly string[] PresetsDisplayMode = new[] { "auto", "1920x1080", "2560x1440", "3840x2160", "1280x720" };
         private static readonly string[] PresetsFps = new[] { "0", "30", "40", "60", "90", "120", "144" };
         private static readonly string[] PresetsDlss = new[] { "quality", "balanced", "performance", "ultra", "dlaa", "auto", "off" };
@@ -2278,7 +2335,7 @@ namespace ProjectBeaches
         private static readonly string[] PresetsCardMaxMb = new[] { "2048", "1536", "1024", "512", "3072", "4096" };
         private static readonly string[] PresetsCardWinMb = new[] { "0", "256", "512", "1024" };
         private static readonly string[] PresetsTexBudgetMb = new[] { "auto", "6144", "8192", "9216", "10240", "12288" };
-        private static readonly string[] PresetsTexRoomPct = new[] { "60", "65", "68", "75", "80", "86", "92" };
+        private static readonly string[] PresetsTexRoomPct = new[] { "50", "54", "58", "62", "68", "72", "75", "80", "86" };
         private static readonly string[] PresetsTexStageMb = new[] { "128", "256", "384", "512" };
         private static readonly string[] PresetsTexStageMs = new[] { "8", "12", "16", "24", "32", "64" };
         private static readonly string[] PresetsEarlyTexMs = new[] { "8", "12", "16", "24", "48" };
@@ -2372,6 +2429,7 @@ namespace ProjectBeaches
             SetComboValue(CbAmbientSpecular, g.AmbientSpecular);
             SetComboValue(CbAmbientShade, g.AmbientShade);
             ChkSsrEnabled.IsChecked = g.SsrEnabled;
+            ChkAmbientOnce.IsChecked = g.AmbientOnce;
             ChkAmbientSpecularAlpha.IsChecked = g.AmbientSpecularAlpha;
             ChkRays.IsChecked = g.EnableRays;
             ChkBvhQuarantine.IsChecked = g.BvhQuarantine;
@@ -2455,7 +2513,7 @@ namespace ProjectBeaches
             g.Precompile = ChkWarm.IsChecked == true;
             g.WarmNoPipelines = ChkWarmNoPipelines.IsChecked == true;
 
-            g.OutputRes = GetComboValue(CbOutputRes, null, "1920x1080");
+            g.OutputRes = GetComboValue(CbOutputRes, null, "1080to1440");
             g.DisplayMode = GetComboValue(CbDisplayMode, null, "auto");
             g.DlssSharpness = GetComboValue(CbDlssSharpness, null, "0.45");
             g.Fps = GetComboValue(CbFps, null, "0");
@@ -2469,6 +2527,7 @@ namespace ProjectBeaches
             g.SkipBink = ChkSkipBink.IsChecked == true;
 
             g.SsrEnabled = ChkSsrEnabled.IsChecked == true;
+            g.AmbientOnce = ChkAmbientOnce.IsChecked == true;
             g.AmbientLevel = GetComboValue(CbAmbientLevel, null, "0.8");
             g.AmbientAir = GetComboValue(CbAmbientAir, null, "1.5");
             g.AmbientSpecular = GetComboValue(CbAmbientSpecular, null, "0.08,0.0");
@@ -2479,10 +2538,10 @@ namespace ProjectBeaches
 
             g.PcMemoryGb = GetComboValue(CbPcMemGb, null, "32");
             g.CardBuffersMinMb = GetComboValue(CbCardMinMb, null, "1");
-            g.CardBuffersMb = GetComboValue(CbCardMb, null, "2048");
-            g.CardWindowsMb = GetComboValue(CbCardWinMb, null, "0");
+            g.CardBuffersMb = GetComboValue(CbCardMb, null, "1024");
+            g.CardWindowsMb = GetComboValue(CbCardWinMb, null, "1024");
             g.TextureBudgetMb = GetComboValue(CbTexBudgetMb, "auto", "");
-            g.TextureRoomPercent = GetComboValue(CbTexRoomPct, null, "65");
+            g.TextureRoomPercent = GetComboValue(CbTexRoomPct, null, "72");
             g.TextureStageMb = GetComboValue(CbTexStageMb, null, "256");
             g.TextureStageMs = GetComboValue(CbTexStageMs, null, "16");
             g.TextureGateS = GetComboValue(CbTexGateS, null, "120");
@@ -2745,9 +2804,23 @@ namespace ProjectBeaches
                         return;
                     }
 
+                    string outTrim = (cfg.OutputRes ?? "1080to1440").Trim();
+                    bool is4k = string.Equals(outTrim, "3840x2160", StringComparison.OrdinalIgnoreCase);
+                    bool is1440 = string.Equals(outTrim, "2560x1440", StringComparison.OrdinalIgnoreCase);
+                    bool is1080to1440 = string.Equals(outTrim, "1080to1440", StringComparison.OrdinalIgnoreCase);
+                    string slMode = (cfg.DlssMode ?? "quality").Trim().ToLowerInvariant();
+                    string slMapped = slMode == "ultra" ? "ultraperformance" : slMode;
+                    bool dlssOn = slMode != "off";
+                    // All DLSS runs (except explicit 4K) upscale 1920x1080 -> 2560x1440 through the Series X 1440p pipeline.
+                    bool upscale1080to1440 = dlssOn && !is4k;
+                    string effectiveConsole = (upscale1080to1440 || is1080to1440 || is1440)
+                        ? "series-x"
+                        : (string.IsNullOrWhiteSpace(cfg.ConsoleProfile) ? "series-x" : cfg.ConsoleProfile.Trim());
+                    bool isSeriesS = string.Equals(effectiveConsole, "series-s", StringComparison.OrdinalIgnoreCase);
+
                     string displayMode = ResolveDisplayMode(cfg);
                     string cliArgs = string.Format("run --console {0} --unimplemented {1}{2} --execute \"{3}\"",
-                        cfg.ConsoleProfile,
+                        effectiveConsole,
                         cfg.UnimplementedMode,
                         cfg.StrictImports ? " --strict" : "",
                         cfg.ExePath);
@@ -2767,6 +2840,10 @@ namespace ProjectBeaches
 
                     var env = psi.EnvironmentVariables;
                     env["VICTORY_CACHE_DIR"] = cacheRoot;
+                    env["VICTORY_SSR"] = cfg.SsrEnabled ? "1" : "0";
+                    env["VICTORY_WAIT_RESIDENT"] = "0"; 
+                    env["VICTORY_BURY_LAG"] = "8"; 
+                    env["VICTORY_DSTORAGE_STAGING_MB"] = cfg.DstorageStagingMb;
                     env["VICTORY_DATA_DIR"] = dataRoot;
                     string exeStem = Path.GetFileNameWithoutExtension(cfg.ExePath);
                     if (!string.IsNullOrWhiteSpace(exeStem))
@@ -2790,9 +2867,7 @@ namespace ProjectBeaches
                     env["VICTORY_MOUSE_CAPTURE"] = cfg.MouseCapture ? "1" : "0";
                     env["VICTORY_IME_ENGLISH"] = cfg.ImeEnglish ? "1" : "0";
                     env["VICTORY_SKIP_BINK"] = cfg.SkipBink ? "1" : "0";
-                    string slMode = (cfg.DlssMode ?? "quality").Trim().ToLowerInvariant();
-                    string slMapped = slMode == "ultra" ? "ultraperformance" : slMode;
-                    bool dlssOn = slMode != "off";
+                    string effectiveDlss = (isSeriesS && dlssOn && slMapped == "auto") ? "quality" : slMapped;
                     string fgStr = (cfg.FrameGen ?? "off").Trim().ToLowerInvariant();
                     bool fgOn = fgStr != "off";
                     string fgTimes = "0";
@@ -2805,56 +2880,86 @@ namespace ProjectBeaches
                     if (!string.IsNullOrEmpty(slDir))
                         env["VICTORY_STREAMLINE_DIR"] = slDir;
 
+                    env["VICTORY_MENU_CONSOLE"] = effectiveConsole;
                     env["VICTORY_DLSS"] = dlssOn ? "1" : "0";
-                    if (dlssOn && slMapped != "auto")
-                        env["VICTORY_DLSS_MODE"] = slMapped;
-                    env["VICTORY_DLSS_PRESET"] = "default";
+                    if (dlssOn && effectiveDlss != "auto")
+                        env["VICTORY_DLSS_MODE"] = effectiveDlss;
+                    if (isSeriesS && dlssOn)
+                    {
+                        string sRes = "720";
+                        if (effectiveDlss == "dlaa") sRes = "1080";
+                        else if (effectiveDlss == "balanced") sRes = "626";
+                        else if (effectiveDlss == "performance" || effectiveDlss == "ultraperformance") sRes = "540";
+                        env["VICTORY_MENU_S_RES"] = sRes;
+                    }
+                    env["VICTORY_DLSS_PRESET"] = "k";
                     env["VICTORY_DLSS_SHARPNESS"] = cfg.DlssSharpness;
                     env["VICTORY_FRAMEGEN"] = fgOn ? "1" : "0";
                     env["VICTORY_FRAMEGEN_X"] = fgTimes;
-                    env["VICTORY_FSR_FRAMEGEN"] = "1";
-                    env["VICTORY_DLSS_FRAMEGEN"] = fgStr;
+                    if (dlssOn && !fgOn)
+                        env["VICTORY_STREAMLINE_PRESENT"] = "1";
+                    if (fgOn)
+                    {
+                        env["VICTORY_FSR_FRAMEGEN"] = "1";
+                        env["VICTORY_DLSS_FRAMEGEN"] = fgStr;
+                    }
                     env["VICTORY_OUTPUT_RES"] = cfg.OutputRes;
                     if (!string.IsNullOrEmpty(displayMode))
                         env["VICTORY_DISPLAY_MODE"] = displayMode;
-                    bool isSeriesS = string.Equals(cfg.ConsoleProfile, "series-s", StringComparison.OrdinalIgnoreCase);
-                    string outTrim = (cfg.OutputRes ?? "").Trim();
-                    bool is1440 = string.Equals(outTrim, "2560x1440", StringComparison.OrdinalIgnoreCase);
-                    bool is1080 = string.Equals(outTrim, "1920x1080", StringComparison.OrdinalIgnoreCase) ||
-                                  string.Equals(outTrim, "1080to1440", StringComparison.OrdinalIgnoreCase);
-                    env["VICTORY_NATIVE_1440P"] = (!isSeriesS && is1440) ? "1" : "0";
-                    env["VICTORY_RENDER_1080P"] = (!isSeriesS && is1080) ? "1" : "0";
+                    env["VICTORY_NATIVE_1440P"] = (!isSeriesS && (upscale1080to1440 || is1080to1440 || is1440)) ? "1" : "0";
+                    env["VICTORY_RENDER_1080P"] = (!isSeriesS && (upscale1080to1440 || is1080to1440)) ? "1" : "0";
                     env["VICTORY_DEBUG_HUD"] = cfg.DebugHud ? "1" : "0";
                     env["VICTORY_PANEL"] = cfg.DebugHud ? "1" : "0";
                     env["VICTORY_FPS_LINE"] = "1";
                     env["VICTORY_F1_OVERLAY"] = "1";
 
-                    // Fast startup + nvidia/main parallel execution stacked with memory splitting
+                    // Thin-list worker recording + submission joining cuts submissions/frame from 56 -> 21
                     env["VICTORY_THIN"] = "1";
                     env["VICTORY_JOIN_PARTS"] = "8";
+                    // Allow 2 frames in flight in the async submit queue so the title
+                    // thread doesn't stall ~20 ms at Present waiting for the prior frame.
+                    env["VICTORY_SUBMIT_FRAMES"] = "2";
                     env["VICTORY_RELAY"] = string.IsNullOrWhiteSpace(cfg.RelayMode) ? "2" : cfg.RelayMode;
                     env["VICTORY_RELAY_COPY"] = "1";
                     env["VICTORY_WIDE_BACK"] = "1";
+                    // ── Perf pack: cut "lists' steps" from 20–30 ms to <8 ms ──
+                    // Raise nothing_new pre-filter threshold: eliminates ~7000
+                    // unchanged heap-view copies before any thread wakes.
+                    env["VICTORY_NOTHING_FEW"] = "65536";
+                    // Force wide refresh even on <4-CPU counts; already on when ≥4.
+                    env["VICTORY_WIDE_REFRESH"] = cfg.WideRefresh ? "1" : "0";
+                    // Front-load refreshes before writes: overlaps CPU refresh with
+                    // the previous frame's GPU work, hiding most of its latency.
+                    env["VICTORY_REFRESH_FRONT"] = "1";
+                    // Allow more flights in-air before settling to eliminate the
+                    // "waiting for flights" / 512-list settle spikes (~42 ms/frame).
+                    env["VICTORY_LATE_WAIT_LISTS"] = "1024";
+                    // ── VRAM headroom ──
+                    if (!fgOn)
+                        env["VICTORY_TEXTURE_ROOM_PERCENT"] = string.IsNullOrWhiteSpace(cfg.TextureRoomPercent) ? "80" : cfg.TextureRoomPercent;
                     env["VICTORY_CARD_REHASH_RUNS"] = "1";
                     env["VICTORY_JOIN_COPIES"] = "1";
                     env["VICTORY_CARD_STEPS"] = "2";
+                    env["VICTORY_PLACED_ORDER"] = "1";
+                    env["VICTORY_PLACED_READS"] = "1";
                     env["VICTORY_CARD_AWAKE"] = "1";
                     env["VICTORY_CARD_BUFFERS_MIN_KB"] = "64";
                     env["VICTORY_INDIRECT_WINDOW"] = "1";
                     env["VICTORY_INDIRECT_BATCH"] = "2";
-                    env["VICTORY_INDIRECT_MERGE"] = "1";
-                    env["VICTORY_FAULT_UNLOCKED"] = "1";
                     env["VICTORY_UPLOAD_AHEAD"] = "1";
                     env["VICTORY_SHOW_AFTER"] = "1";
                     env["VICTORY_MAP_THREADS"] = "1";
-                    env["VICTORY_TEXTURE_POOL"] = "1";
-                    env["VICTORY_RIPE_BLOCKS"] = "0";
-                    env["VICTORY_TEXTURE_CATCHUP"] = "0";
-                    env["VICTORY_SWEEP_TILES"] = "2";
+                    env["VICTORY_TEXSPK_PASS_MS"] = "8";
+                    env["VICTORY_PASSES_HOT"] = "1";
+                    env["VICTORY_HELPER_PRIORITY"] = "1";
                     env["VICTORY_WC_NO_BACK"] = "1";
                     env["VICTORY_WC_NO_BACK_MIN_KB"] = "1024";
-                    env["VICTORY_PIPELINE_WAIT_ONCE"] = "1";
                     env["VICTORY_SOFT_VIEWS"] = "copies";
+                    env["VICTORY_TEXTURE_POOL"] = "1";
+                    env["VICTORY_RIPE_BLOCKS"] = "0";
+                    env["VICTORY_TEXTURE_NO_WAIT"] = "1";
+                    env["VICTORY_TEXTURE_CATCHUP"] = "0";
+                    env["VICTORY_TEXTURE_STAGE_MS"] = string.IsNullOrWhiteSpace(cfg.TextureStageMs) ? "16" : cfg.TextureStageMs.Trim();
                     env["VICTORY_LEVELS_ON_DEMAND"] = "0";
                     env["VICTORY_PRELUDE_UPLOADS"] = "1";
                     env["VICTORY_SHOW_NEW_LATER"] = "1";
@@ -2867,13 +2972,16 @@ namespace ProjectBeaches
                     env["VICTORY_SYNC_FINE"] = "1";
                     env["VICTORY_HEAP_SYNC_AT_SUBMIT"] = "1";
                     env["VICTORY_PIPELINE_BOOK"] = "1";
+                    env["VICTORY_SLOT_EVICT"] = "1";
+                    env["VICTORY_ALLOCATOR_TRIM"] = "1";
+                    env["VICTORY_BUDGET_PACK"] = "1";
+                    env["VICTORY_UNIFIED_MEMORY"] = "1";
 
                     // Ambient, SSR & Ray Tracing
                     env["VICTORY_SSR"] = cfg.SsrEnabled ? "1" : "0";
+                    env["VICTORY_AMBIENT_ONCE"] = cfg.AmbientOnce ? "1" : "0";
                     env["VICTORY_AMBIENT"] = cfg.AmbientLevel;
                     env["VICTORY_AMBIENT_AIR"] = cfg.AmbientAir;
-                    // Ambient specular feeds water surface reflections even when SSR is fully disabled;
-                    // setting it to "0" causes pitch-black water. Always pass the real value.
                     env["VICTORY_AMBIENT_SPECULAR"] = cfg.AmbientSpecular;
                     env["VICTORY_AMBIENT_SPECULAR_ALPHA"] = cfg.AmbientSpecularAlpha ? "1" : "0";
                     env["VICTORY_AMBIENT_SHADE"] = cfg.AmbientShade;
@@ -2883,59 +2991,26 @@ namespace ProjectBeaches
                     env["VICTORY_RT_RESOLVE"] = cfg.EnableRays ? "1" : "0";
                     env["VICTORY_BVH_QUARANTINE"] = cfg.BvhQuarantine ? "1" : "0";
 
-                    // Memory & Textures
-                    if (cfg.PcMemoryGb != "0") env["VICTORY_PC_MEMORY_GB"] = cfg.PcMemoryGb;
+                    // Respect user overrides only when explicitly changed from old defaults
                     env["VICTORY_CARD_BUFFERS"] = cfg.CardBuffers ? "1" : "0";
-                    if (cfg.CardBuffers)
-                    {
-                        env["VICTORY_CARD_BUFFERS_MIN_MB"] = cfg.CardBuffersMinMb;
-                        env["VICTORY_CARD_BUFFERS_MIN_KB"] = "64";
-                        env["VICTORY_CARD_BUFFERS_MB"] = cfg.CardBuffersMb;
-                    }
-                    env["VICTORY_PORT_CONSTANTS"] = "1";
-                    env["VICTORY_CARD_WINDOWS_MB"] = cfg.CardWindowsMb;
+                    if (cfg.CardBuffers && !string.IsNullOrWhiteSpace(cfg.CardBuffersMb))
+                        env["VICTORY_CARD_BUFFERS_MB"] = cfg.CardBuffersMb.Trim();
                     if (!string.IsNullOrWhiteSpace(cfg.TextureBudgetMb))
                         env["VICTORY_TEXTURE_BUDGET_MB"] = cfg.TextureBudgetMb.Trim();
-                    env["VICTORY_TEXTURE_ROOM_PERCENT"] = cfg.TextureRoomPercent;
-                    env["VICTORY_TEXTURE_STAGE_MB"] = cfg.TextureStageMb;
-                    env["VICTORY_TEXTURE_STAGE_MS"] = cfg.TextureStageMs;
-                    env["VICTORY_TEXTURE_GATE_S"] = cfg.TextureGateS;
-                    env["VICTORY_EARLY_TEXTURES_MS"] = cfg.EarlyTexturesMs;
-                    env["VICTORY_TEXTURE_NO_WAIT"] = cfg.TextureNoWait ? "1" : "0";
-                    env["VICTORY_TEXTURE_SWEEP"] = cfg.TextureSweep;
-                    if (!string.Equals(cfg.GpuUpload, "auto", StringComparison.OrdinalIgnoreCase))
-                        env["VICTORY_GPU_UPLOAD"] = cfg.GpuUpload;
-                    env["VICTORY_INPLACE"] = cfg.InplaceMode ? "1" : "0";
-
-                    // Workers, Pipelines & Sync
-                    env["VICTORY_FILL_WORKERS"] = cfg.FillWorkers;
-                    if (!string.IsNullOrWhiteSpace(cfg.Workers))
-                        env["VICTORY_WORKERS"] = cfg.Workers.Trim();
-                    env["VICTORY_LATE_WAIT_LISTS"] = cfg.LateWaitLists;
-                    env["VICTORY_PARALLEL_PRELUDES"] = cfg.ParallelPreludes ? "1" : "0";
-                    env["VICTORY_WIDE_MERGE"] = cfg.WideMerge ? "1" : "0";
-                    env["VICTORY_WIDE_REFRESH"] = cfg.WideRefresh ? "1" : "0";
-                    env["VICTORY_INDIRECT_WINDOW"] = cfg.IndirectWindow ? "1" : "0";
-                    env["VICTORY_BIND_CACHE"] = cfg.BindCache ? "1" : "0";
-                    env["VICTORY_DECLARE_ONCE"] = cfg.DeclareOnce ? "1" : "0";
-                    env["VICTORY_CARD_REHASH_RUNS"] = cfg.CardRehashRuns ? "1" : "0";
-                    env["VICTORY_JOIN_COPIES"] = cfg.JoinCopies ? "1" : "0";
-                    env["VICTORY_RELAY"] = cfg.RelayMode;
-                    env["VICTORY_ASYNC_SUBMIT"] = cfg.AsyncSubmit ? "1" : "0";
-                    env["VICTORY_SYNC_GPU"] = cfg.SyncGpu ? "1" : "0";
-                    env["VICTORY_SWEEP"] = cfg.SweepEnabled ? "1" : "0";
-                    if (!string.IsNullOrWhiteSpace(cfg.PipelineWaitMs))
-                        env["VICTORY_PIPELINE_WAIT_MS"] = cfg.PipelineWaitMs.Trim();
-                    env["VICTORY_PIPELINE_GATE_S"] = cfg.PipelineGateS;
+                    if (fgOn)
+                        env["VICTORY_TEXTURE_ROOM_PERCENT"] = "80";
+                    if (!cfg.SweepEnabled) env["VICTORY_SWEEP"] = "0";
                     if (!string.IsNullOrWhiteSpace(cfg.PipelineWorkers))
                         env["VICTORY_PIPELINE_WORKERS"] = cfg.PipelineWorkers.Trim();
-                    env["VICTORY_DSTORAGE_STAGING_MB"] = cfg.DstorageStagingMb;
-                    env["VICTORY_SHADER_OPT"] = cfg.ShaderOpt ? "1" : "0";
-                    env["VICTORY_WAVE_WHY"] = cfg.WaveWhy ? "1" : "0";
-                    env["VICTORY_THREAD_TICKET"] = cfg.ThreadTicket ? "1" : "0";
-                    env["VICTORY_RAW_VIEW_CLAMP"] = cfg.RawViewClamp ? "1" : "0";
                     env["VICTORY_EARLY_DEPTH"] = cfg.EarlyDepth ? "1" : "0";
                     env["VICTORY_WATER_LIGHT"] = cfg.WaterLight ? "1" : "0";
+                    if (!cfg.AsyncSubmit) env["VICTORY_ASYNC_SUBMIT"] = "0";
+                    if (cfg.SyncGpu) env["VICTORY_SYNC_GPU"] = "1";
+                    if (cfg.InplaceMode) env["VICTORY_INPLACE"] = "1";
+                    if (!cfg.RawViewClamp) env["VICTORY_RAW_VIEW_CLAMP"] = "0";
+                    if (!cfg.ThreadTicket) env["VICTORY_THREAD_TICKET"] = "0";
+                    if (!cfg.ShaderOpt) env["VICTORY_SHADER_OPT"] = "0";
+                    if (cfg.WaveWhy) env["VICTORY_WAVE_WHY"] = "1";
 
                     // Diagnostics
                     if (!string.IsNullOrWhiteSpace(cfg.LogFilter))
@@ -3201,183 +3276,200 @@ namespace ProjectBeaches
                 <Button x:Name='BtnOvrSdk' DockPanel.Dock='Right' Content='DOWNLOAD SDK (~70 MB)' Padding='12,6' Background='#1A2233' Foreground='#EEF3FC' BorderBrush='#384664' Cursor='Hand'/>
             </DockPanel>
             <TabControl Grid.Row='1' Background='Transparent' BorderThickness='0' Padding='0,10,0,0'>
-                <TabItem Header='Display &amp; Upscaling'>
+                <TabItem Header='Display &amp; DLSS'>
                     <ScrollViewer VerticalScrollBarVisibility='Auto'>
-                        <Grid Margin='2,4,6,4'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Grid.Row='0' Grid.Column='0'>
-                                <TextBlock Text='CONSOLE PROFILE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrConsole' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='2'>
-                                <TextBlock Text='OUTPUT RESOLUTION' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrOutputRes' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='4'>
-                                <TextBlock Text='RENDER / DISPLAY MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrDisplayMode' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='0'>
-                                <TextBlock Text='FPS CAP (0 = UNCAPPED)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrFps' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='2'>
-                                <TextBlock Text='DLSS SUPER RESOLUTION' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrDlss' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='4'>
-                                <TextBlock Text='DLSS SHARPNESS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrSharpness' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='4' Grid.Column='0'>
-                                <TextBlock Text='FRAME GENERATION (STREAMLINE)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrFrameGen' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <WrapPanel Grid.Row='6' Grid.ColumnSpan='5' Margin='0,6,0,0'>
+                        <StackPanel Margin='2,4,6,4'>
+                            <TextBlock Text='RESOLUTION &amp; BLACKWELL UPSCALING' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,0,0,8'/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/>
+                                </Grid.RowDefinitions>
+                                <StackPanel Grid.Row='0' Grid.Column='0'>
+                                    <TextBlock Text='CONSOLE PROFILE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrConsole' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='2'>
+                                    <TextBlock Text='OUTPUT RESOLUTION' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrOutputRes' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='4'>
+                                    <TextBlock Text='DISPLAY MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrDisplayMode' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='0'>
+                                    <TextBlock Text='FPS LIMIT (0 = UNCAPPED)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrFps' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='2'>
+                                    <TextBlock Text='DLSS SUPER RESOLUTION' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrDlss' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='4'>
+                                    <TextBlock Text='DLSS SHARPNESS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrSharpness' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='4' Grid.Column='0'>
+                                    <TextBlock Text='MULTI FRAME GEN (BLACKWELL)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrFrameGen' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text='WINDOW &amp; HUD CONTROLS' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,14,0,6'/>
+                            <WrapPanel>
                                 <CheckBox x:Name='OvrFullscreen' Content='Borderless Fullscreen' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrFullscreenOpt' Content='Fullscreen Optimizations' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrDebugHud' Content='FPS / Debug HUD' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrDebugHud' Content='Stats HUD (Toggle: F9 / F3)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrMouseCapture' Content='Capture Mouse' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrSkipBink' Content='Skip Intro Video' Foreground='#D5DFEE' Margin='0,0,0,8'/>
                             </WrapPanel>
-                        </Grid>
+                        </StackPanel>
                     </ScrollViewer>
                 </TabItem>
-                <TabItem Header='SSR, Lighting &amp; RT'>
+                <TabItem Header='Lighting &amp; SSR'>
                     <ScrollViewer VerticalScrollBarVisibility='Auto'>
-                        <Grid Margin='2,4,6,4'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Grid.Row='0' Grid.Column='0'>
-                                <TextBlock Text='AMBIENT LEVEL' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrAmbient' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='2'>
-                                <TextBlock Text='AMBIENT AIR' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrAmbientAir' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='0'>
-                                <TextBlock Text='SPECULAR STAND-IN' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrAmbientSpecular' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='2'>
-                                <TextBlock Text='DEPTH AO SHADE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrAmbientShade' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <WrapPanel Grid.Row='4' Grid.ColumnSpan='3' Margin='0,8,0,0'>
-                                <CheckBox x:Name='OvrSsrEnabled' Content='Enable SSR (Screen-Space Reflections)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrSpecAlpha' Content='Specular on Alpha/Glass' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                        <StackPanel Margin='2,4,6,4'>
+                            <TextBlock Text='GLOBAL ILLUMINATION &amp; ATMOSPHERE' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,0,0,8'/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/>
+                                </Grid.RowDefinitions>
+                                <StackPanel Grid.Row='0' Grid.Column='0'>
+                                    <TextBlock Text='AMBIENT LIGHT LEVEL' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrAmbient' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='2'>
+                                    <TextBlock Text='AIR / FOG SCATTER CAP' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrAmbientAir' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='0'>
+                                    <TextBlock Text='SPECULAR STAND-IN' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrAmbientSpecular' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='2'>
+                                    <TextBlock Text='DEPTH AO SHADE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrAmbientShade' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text='REFLECTIONS &amp; STABILITY TOGGLES' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,14,0,6'/>
+                            <WrapPanel>
+                                <CheckBox x:Name='OvrSsrEnabled' Content='Screen-Space Reflections (SSR)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrAmbientOnce' Content='Single-Bounce Light (Prevent Scene Flash)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrSpecAlpha' Content='Glass &amp; Alpha Specular' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrRays' Content='Ray Tracing (BVH)' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrWaterLight' Content='Water Light' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrEarlyDepth' Content='Console Early Depth' Foreground='#D5DFEE' Margin='0,0,0,8'/>
                             </WrapPanel>
-                        </Grid>
+                        </StackPanel>
                     </ScrollViewer>
                 </TabItem>
-                <TabItem Header='Memory &amp; VRAM'>
+                <TabItem Header='Memory &amp; VRAM Pool'>
                     <ScrollViewer VerticalScrollBarVisibility='Auto'>
-                        <Grid Margin='2,4,6,4'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Grid.Row='0' Grid.Column='0'>
-                                <TextBlock Text='VRAM ROOM %' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrRoomPct' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='2'>
-                                <TextBlock Text='CARD BUFFER MIN (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrCardMinMb' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='4'>
-                                <TextBlock Text='CARD BUFFER MAX (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrCardMaxMb' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='0'>
-                                <TextBlock Text='TEXTURE BUDGET (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrTexBudgetMb' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='2'>
-                                <TextBlock Text='TEXTURE STAGE (MS)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrTexStageMs' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='4'>
-                                <TextBlock Text='TEXTURE SWEEP MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrTexSweep' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='4' Grid.Column='0'>
-                                <TextBlock Text='REBAR GPU UPLOAD' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrGpuUpload' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='4' Grid.Column='2'>
-                                <TextBlock Text='DSTORAGE STAGING (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrDstorageMb' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <WrapPanel Grid.Row='6' Grid.ColumnSpan='5' Margin='0,6,0,0'>
-                                <CheckBox x:Name='OvrCardBuffers' Content='Enable Card Buffers' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                        <StackPanel Margin='2,4,6,4'>
+                            <TextBlock Text='VRAM &amp; TEXTURE STREAMING BUDGETS' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,0,0,8'/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/>
+                                </Grid.RowDefinitions>
+                                <StackPanel Grid.Row='0' Grid.Column='0'>
+                                    <TextBlock Text='VRAM TEXTURE CEILING %' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrRoomPct' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='2'>
+                                    <TextBlock Text='CARD BUFFER MIN (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrCardMinMb' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='4'>
+                                    <TextBlock Text='CARD BUFFER MAX (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrCardMaxMb' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='0'>
+                                    <TextBlock Text='TEXTURE BUDGET (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrTexBudgetMb' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='2'>
+                                    <TextBlock Text='TEXTURE STAGE TIME (MS)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrTexStageMs' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='4'>
+                                    <TextBlock Text='TEXTURE SWEEP MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrTexSweep' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='4' Grid.Column='0'>
+                                    <TextBlock Text='REBAR GPU UPLOAD' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrGpuUpload' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='4' Grid.Column='2'>
+                                    <TextBlock Text='DSTORAGE STAGING (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrDstorageMb' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='4' Grid.Column='4'>
+                                    <TextBlock Text='CARD WINDOWS (MB)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrCardWinMb' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text='POOLING &amp; RESIDENCY FLAGS' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,14,0,6'/>
+                            <WrapPanel>
+                                <CheckBox x:Name='OvrCardBuffers' Content='GPU Card Buffers' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrTexNoWait' Content='Texture No-Wait' Foreground='#D5DFEE' Margin='0,0,16,8'/>
                                 <CheckBox x:Name='OvrInplace' Content='In-Place Memory' Foreground='#D5DFEE' Margin='0,0,0,8'/>
                             </WrapPanel>
-                        </Grid>
+                        </StackPanel>
                     </ScrollViewer>
                 </TabItem>
-                <TabItem Header='Workers &amp; Sync'>
+                <TabItem Header='Pipeline &amp; Sync'>
                     <ScrollViewer VerticalScrollBarVisibility='Auto'>
-                        <Grid Margin='2,4,6,4'>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
-                                <RowDefinition Height='Auto'/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Grid.Row='0' Grid.Column='0'>
-                                <TextBlock Text='GPU RELAY MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrRelay' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='2'>
-                                <TextBlock Text='FILL WORKERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrFillWorkers' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='0' Grid.Column='4'>
-                                <TextBlock Text='PIPELINE WAIT (MS)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrPipeWait' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='0'>
-                                <TextBlock Text='PIPELINE WORKERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrPipeWorkers' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <StackPanel Grid.Row='2' Grid.Column='2'>
-                                <TextBlock Text='LEAVE OUT SHADERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
-                                <ComboBox x:Name='OvrLeaveOut' Style='{StaticResource OvrCombo}'/>
-                            </StackPanel>
-                            <WrapPanel Grid.Row='4' Grid.ColumnSpan='5' Margin='0,6,0,0'>
-                                <CheckBox x:Name='OvrAsyncSubmit' Content='Async Submit' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrSyncGpu' Content='Sync GPU' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrSweep' Content='Retired Copy Sweep' Foreground='#D5DFEE' Margin='0,0,16,8'/>
-                                <CheckBox x:Name='OvrShaderOpt' Content='Shader IR Passes' Foreground='#D5DFEE' Margin='0,0,0,8'/>
+                        <StackPanel Margin='2,4,6,4'>
+                            <TextBlock Text='COMMAND QUEUE &amp; SHADER WORKERS' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,0,0,8'/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/><ColumnDefinition Width='12'/><ColumnDefinition Width='*'/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height='Auto'/><RowDefinition Height='10'/>
+                                    <RowDefinition Height='Auto'/>
+                                </Grid.RowDefinitions>
+                                <StackPanel Grid.Row='0' Grid.Column='0'>
+                                    <TextBlock Text='GPU RELAY MODE' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrRelay' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='2'>
+                                    <TextBlock Text='FILL WORKERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrFillWorkers' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='0' Grid.Column='4'>
+                                    <TextBlock Text='PIPELINE WAIT (MS)' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrPipeWait' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='0'>
+                                    <TextBlock Text='PIPELINE WORKERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrPipeWorkers' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                                <StackPanel Grid.Row='2' Grid.Column='2'>
+                                    <TextBlock Text='EXCLUDED SHADERS' Foreground='#B8C4DA' FontSize='10.5' FontWeight='SemiBold' Margin='0,0,0,4'/>
+                                    <ComboBox x:Name='OvrLeaveOut' Style='{StaticResource OvrCombo}'/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text='EXECUTION &amp; OPTIMIZATION FLAGS' Foreground='#7EE7B8' FontSize='10.5' FontWeight='Bold' Margin='0,14,0,6'/>
+                            <WrapPanel>
+                                <CheckBox x:Name='OvrAsyncSubmit' Content='Async Submit Queue' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrSyncGpu' Content='Strict Sync GPU' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrSweep' Content='Background Copy Sweep' Foreground='#D5DFEE' Margin='0,0,16,8'/>
+                                <CheckBox x:Name='OvrShaderOpt' Content='Shader IR Optimizer' Foreground='#D5DFEE' Margin='0,0,0,8'/>
                             </WrapPanel>
-                        </Grid>
+                        </StackPanel>
                     </ScrollViewer>
                 </TabItem>
             </TabControl>
@@ -3414,6 +3506,7 @@ namespace ProjectBeaches
             var cbOvrSpec = (ComboBox)win.FindName("OvrAmbientSpecular");
             var cbOvrShade = (ComboBox)win.FindName("OvrAmbientShade");
             var ckOvrSsr = (CheckBox)win.FindName("OvrSsrEnabled");
+            var ckOvrAmbOnce = (CheckBox)win.FindName("OvrAmbientOnce");
             var ckOvrSpecAlpha = (CheckBox)win.FindName("OvrSpecAlpha");
             var ckOvrRays = (CheckBox)win.FindName("OvrRays");
             var ckOvrWl = (CheckBox)win.FindName("OvrWaterLight");
@@ -3427,6 +3520,7 @@ namespace ProjectBeaches
             var cbOvrSweepMode = (ComboBox)win.FindName("OvrTexSweep");
             var cbOvrGpuUp = (ComboBox)win.FindName("OvrGpuUpload");
             var cbOvrDstorage = (ComboBox)win.FindName("OvrDstorageMb");
+            var cbOvrCardWin = (ComboBox)win.FindName("OvrCardWinMb");
             var ckOvrCardBuf = (CheckBox)win.FindName("OvrCardBuffers");
             var ckOvrNoWait = (CheckBox)win.FindName("OvrTexNoWait");
             var ckOvrInplace = (CheckBox)win.FindName("OvrInplace");
@@ -3460,6 +3554,7 @@ namespace ProjectBeaches
             InitCombo(cbOvrSweepMode, PresetsTexSweep);
             InitCombo(cbOvrGpuUp, PresetsGpuUpload);
             InitCombo(cbOvrDstorage, PresetsDstorageMb);
+            InitCombo(cbOvrCardWin, PresetsCardWinMb);
             InitCombo(cbOvrRelay, PresetsRelay);
             InitCombo(cbOvrFill, PresetsFillWorkers);
             InitCombo(cbOvrPipeWait, PresetsPipeWaitMs);
@@ -3484,6 +3579,7 @@ namespace ProjectBeaches
             SetComboValue(cbOvrSpec, g.AmbientSpecular);
             SetComboValue(cbOvrShade, g.AmbientShade);
             ckOvrSsr.IsChecked = g.SsrEnabled;
+            ckOvrAmbOnce.IsChecked = g.AmbientOnce;
             ckOvrSpecAlpha.IsChecked = g.AmbientSpecularAlpha;
             ckOvrRays.IsChecked = g.EnableRays;
             ckOvrWl.IsChecked = g.WaterLight;
@@ -3497,6 +3593,7 @@ namespace ProjectBeaches
             SetComboValue(cbOvrSweepMode, g.TextureSweep);
             SetComboValue(cbOvrGpuUp, g.GpuUpload);
             SetComboValue(cbOvrDstorage, g.DstorageStagingMb);
+            SetComboValue(cbOvrCardWin, g.CardWindowsMb);
             ckOvrCardBuf.IsChecked = g.CardBuffers;
             ckOvrNoWait.IsChecked = g.TextureNoWait;
             ckOvrInplace.IsChecked = g.InplaceMode;
@@ -3522,7 +3619,7 @@ namespace ProjectBeaches
             Action commitOvr = () =>
             {
                 g.ConsoleProfile = GetComboValue(cbOvrConsole, null, "series-s");
-                g.OutputRes = GetComboValue(cbOvrRes, null, "1920x1080");
+                g.OutputRes = GetComboValue(cbOvrRes, null, "2560x1440");
                 g.DisplayMode = GetComboValue(cbOvrDisp, null, "auto");
                 g.Fps = GetComboValue(cbOvrFps, null, "0");
                 g.DlssMode = GetComboValue(cbOvrDlss, null, "quality");
@@ -3539,19 +3636,21 @@ namespace ProjectBeaches
                 g.AmbientSpecular = GetComboValue(cbOvrSpec, null, "0.08,0.0");
                 g.AmbientShade = GetComboValue(cbOvrShade, null, "1.0,0.6");
                 g.SsrEnabled = ckOvrSsr.IsChecked == true;
+                g.AmbientOnce = ckOvrAmbOnce.IsChecked == true;
                 g.AmbientSpecularAlpha = ckOvrSpecAlpha.IsChecked == true;
                 g.EnableRays = ckOvrRays.IsChecked == true;
                 g.WaterLight = ckOvrWl.IsChecked == true;
                 g.EarlyDepth = ckOvrEd.IsChecked == true;
 
-                g.TextureRoomPercent = GetComboValue(cbOvrRoom, null, "65");
+                g.TextureRoomPercent = GetComboValue(cbOvrRoom, null, "72");
                 g.CardBuffersMinMb = GetComboValue(cbOvrCardMin, null, "1");
-                g.CardBuffersMb = GetComboValue(cbOvrCardMax, null, "2048");
+                g.CardBuffersMb = GetComboValue(cbOvrCardMax, null, "1024");
                 g.TextureBudgetMb = GetComboValue(cbOvrTexBud, "auto", "");
                 g.TextureStageMs = GetComboValue(cbOvrTexStMs, null, "16");
                 g.TextureSweep = GetComboValue(cbOvrSweepMode, null, "2");
                 g.GpuUpload = GetComboValue(cbOvrGpuUp, null, "1");
                 g.DstorageStagingMb = GetComboValue(cbOvrDstorage, null, "256");
+                g.CardWindowsMb = GetComboValue(cbOvrCardWin, null, "1024");
                 g.CardBuffers = ckOvrCardBuf.IsChecked == true;
                 g.TextureNoWait = ckOvrNoWait.IsChecked == true;
                 g.InplaceMode = ckOvrInplace.IsChecked == true;

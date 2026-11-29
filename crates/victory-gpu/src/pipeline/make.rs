@@ -22,6 +22,7 @@
 //! 18e57db8 found the same).
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -80,34 +81,18 @@ fn leave_out() -> &'static [String] {
 /// branches taken wave-wide). In that form they leave whole tiles of open water dark, around
 /// boats, along shores and under bridges, and take about 15 ms of the card a frame (RTX 5070,
 /// runs r_water1 and r_water3 of 2026-11-26: 25 fps with them, 30 without, the blocks gone;
-/// fxceless/victory-fork's README of 2026-11-27 names the same two programs and form). Keep
-/// they run after wave-loop convergence and LDS first-thread initialization are corrected.
-/// `VICTORY_WATER_LIGHT=0` remains an opt-out for the 32-lane path.
+/// fxceless/victory-fork's README of 2026-11-27 names the same two programs and form). Left
+/// out there, the water has no light of its own depth (darker, bluer) and no blocks.
+/// foxhound 0.2.0-pre.3 fixed the blocks (64-lane programs on 32-lane waves:
+/// `VICTORY_LOOPS_WAVE`, `VICTORY_LDS_FIRST_INIT`), so they run now unless
+/// `VICTORY_WATER_LIGHT=0` (an empty value, an earlier version's saved OFF, runs them too).
 const WATER_LIGHT: [&str; 2] = ["5dc3b25986622949", "6f225b641c5b0708"];
 
 fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
-    let enabled = std::env::var_os("VICTORY_WATER_LIGHT").is_none_or(|v| v != "0");
-    water_light_left_out_for(victory_shader::emit::host_settings()[0], shaders, enabled)
-}
-
-fn water_light_left_out_for(wave: u32, shaders: &[Arc<Shader>], enabled: bool) -> bool {
-    !enabled && wave == 32 && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
-}
-
-/// Screen-space reflections (`VICTORY_SSR=0` disables `CS_ResolveScreenSpace` and
-/// `CS_RayMiss` reflection passes cleanly to eliminate SSR gloss and save GPU time;
-/// unset or `1` runs them).
-pub(crate) fn ssr_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_SSR").is_none_or(|v| v != "0"))
-}
-
-fn ssr_left_out_of(shaders: &[Arc<Shader>], ssr_on: bool) -> bool {
-    !ssr_on
-        && (named(shaders, b"CS_ResolveScreenSpace")
-            || shaders
-                .iter()
-                .any(|s| s.stage == "compute" && crate::ambient::is_miss(&s.container)))
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var_os("VICTORY_WATER_LIGHT").is_some_and(|v| v == "0"))
+        && victory_shader::emit::host_settings()[0] == 32
+        && shaders.iter().any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
 
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
@@ -115,10 +100,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
         return Some("named in VICTORY_LEAVE_OUT, left out");
     }
     if water_light_left_out(shaders) {
-        return Some("the water's tiled light on a host of 32-lane waves (unsafe dark-tile path), left out");
-    }
-    if ssr_left_out_of(shaders, ssr_enabled()) {
-        return Some("screen-space reflections disabled (VICTORY_SSR=0), left out");
+        return Some("the water's tiled light on a host of 32-lane waves, left out (VICTORY_WATER_LIGHT=0)");
     }
     static SKIP_RT_RESOLVE: OnceLock<bool> = OnceLock::new();
     let skip_rt = *SKIP_RT_RESOLVE.get_or_init(|| {
@@ -133,14 +115,15 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if skip_rt && named(shaders, b"CS_RaytracingResolve") {
         return Some("shades ray-tracing hits without BVH, left out");
     }
+    // The screen probes' ray activation runs without the structure builder
+    // too: left out, the probes kept stale values and surfaces lit mostly by
+    // them took a magenta or violet cast (papers on a wall, irises), at no
+    // frame-rate gain (bisected and measured by a tester, issue #2 of the
+    // public repository, 2026-11-27). `VICTORY_ACTIVATE_RAYS=0`: left out,
+    // as before.
     static SKIP_ACTIVATE_RAYS: OnceLock<bool> = OnceLock::new();
-    let skip_activate = *SKIP_ACTIVATE_RAYS.get_or_init(|| {
-        let builder = std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1");
-        if builder {
-            return std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0");
-        }
-        std::env::var_os("VICTORY_ACTIVATE_RAYS").is_none_or(|v| v == "0")
-    });
+    let skip_activate =
+        *SKIP_ACTIVATE_RAYS.get_or_init(|| std::env::var_os("VICTORY_ACTIVATE_RAYS").is_some_and(|v| v == "0"));
     if skip_activate && named(shaders, b"CS_ScreenProbes_ActivateRays") {
         return Some("ray activation shader without BVH, left out");
     }
@@ -201,11 +184,25 @@ impl Pending {
     }
 
     fn make(&self) {
-        self.made.get_or_init(|| {
+        self.make_with(|| {
             let began = Instant::now();
             let made = HostPipeline::new(&self.shaders, self.graphics.as_deref());
             super::library::note_time(&self.key, began.elapsed().as_millis() as u64);
             made
+        });
+    }
+
+    fn make_with(&self, build: impl FnOnce() -> Option<HostPipeline>) {
+        self.made.get_or_init(|| {
+            // A failed translation must complete this queue entry and wake its waiters:
+            // a panic left `made` empty for ever and the worker thread gone with it.
+            match catch_unwind(AssertUnwindSafe(build)) {
+                Ok(pipeline) => pipeline,
+                Err(_) => {
+                    tracing::warn!(shaders = ?self.shaders, "host pipeline build panicked");
+                    None
+                }
+            }
         });
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -434,7 +431,7 @@ fn slow_limit() -> usize {
         if std::env::var_os("VICTORY_PIPELINE_SLOW").is_some_and(|v| v == "0") {
             usize::MAX
         } else {
-            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 2).max(2)
+            (worker_count(None, std::thread::available_parallelism().map_or(2, |n| n.get())) / 4).max(1)
         }
     })
 }
@@ -581,10 +578,10 @@ fn workers() -> bool {
             let spawned = std::thread::Builder::new()
                 .name(format!("victory-pipelines-{i}"))
                 .spawn(move || {
-                    // Keep compiler threads just below normal so they stay behind
-                    // title recording without being starved by streaming I/O
-                    // (`VICTORY_PIPELINE_LOWEST=1`: drop to lowest priority).
-                    let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_some_and(|v| v == "1");
+                    // Below the title's own threads (loading, recording),
+                    // and the streaming one, which is below normal itself
+                    // (`VICTORY_PIPELINE_LOWEST=0`: level with it, as before).
+                    let lowest = !screens_only && std::env::var_os("VICTORY_PIPELINE_LOWEST").is_none_or(|v| v != "0");
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
@@ -665,6 +662,27 @@ mod tests {
         assert!(matches!(p.made.get(), Some(None)));
     }
 
+    /// A panic inside a build must not take the worker thread with it, nor
+    /// leave the queue entry open for ever.
+    #[test]
+    fn a_panicking_pipeline_is_refused_and_the_worker_continues() {
+        let bad = Arc::new(Pending::new(Vec::new(), None));
+        let good = Arc::new(Pending::new(Vec::new(), None));
+        let failed = bad.clone();
+        let next = good.clone();
+        let worker = std::thread::spawn(move || {
+            failed.make_with(|| panic!("synthetic pipeline build panic"));
+            next.make_with(|| None);
+        });
+
+        worker.join().expect("the pipeline worker should survive");
+        assert!(matches!(bad.made.get(), Some(None)));
+        assert!(matches!(good.made.get(), Some(None)));
+
+        bad.make_with(|| panic!("the refused pipeline should stay complete"));
+        assert!(matches!(bad.made.get(), Some(None)));
+    }
+
     /// A pipeline left out on purpose (a ray-tracing resolve without the structure builder)
     /// is never queued, so never made: it is counted as left out, and named so, not as
     /// "being made" (some 630 indirect dispatches a frame were, in every gameplay frame).
@@ -685,48 +703,6 @@ mod tests {
             missing(&p).as_deref(),
             Some("left out on purpose: shades ray-tracing hits without BVH, left out")
         );
-    }
-
-    #[test]
-    fn ssr_switch_controls_resolve_screenspace_and_miss_shaders() {
-        let ssr = Shader {
-            stage: "compute",
-            hash: "0000000000000001".into(),
-            container: b"prefix CS_ResolveScreenSpace_12345678 suffix".to_vec(),
-            ambient: None,
-            translated: OnceLock::new(),
-        };
-        let miss = Shader {
-            stage: "compute",
-            hash: "0000000000000002".into(),
-            container: b"prefix CS_RayMiss_de6b91a6_Wrapped suffix".to_vec(),
-            ambient: None,
-            translated: OnceLock::new(),
-        };
-        let vol = Shader {
-            stage: "compute",
-            hash: "0000000000000003".into(),
-            container: b"prefix CS_RayMiss_Volumetrics_3c5d8c00_Wrapped suffix".to_vec(),
-            ambient: None,
-            translated: OnceLock::new(),
-        };
-        assert!(ssr_left_out_of(&[Arc::new(ssr)], false));
-        assert!(ssr_left_out_of(&[Arc::new(miss)], false));
-        assert!(!ssr_left_out_of(&[Arc::new(vol)], false));
-    }
-
-    #[test]
-    fn water_light_passes_run_by_default_and_keep_a_32_lane_opt_out() {
-        let water = Arc::new(Shader {
-            stage: "compute",
-            hash: WATER_LIGHT[0].into(),
-            container: Vec::new(),
-            ambient: None,
-            translated: OnceLock::new(),
-        });
-        assert!(!water_light_left_out_for(32, &[water.clone()], true));
-        assert!(water_light_left_out_for(32, &[water.clone()], false));
-        assert!(!water_light_left_out_for(64, &[water], false));
     }
 
     #[test]

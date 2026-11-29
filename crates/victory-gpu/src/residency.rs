@@ -1,65 +1,165 @@
-//! Unified VRAM + DRAM admission, budget tracking, and pressure control.
+//! Host-memory admission for speculative texture work and reusable upload storage.
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
-const SHARED_BASELINE: u64 = 256 * MIB;
-
 static PRESSURED: AtomicBool = AtomicBool::new(false);
 static HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
-static VRAM_TIER: AtomicU8 = AtomicU8::new(0);
-static DRAM_TIER: AtomicU8 = AtomicU8::new(0);
-static SHARED_SPILL: AtomicU64 = AtomicU64::new(0);
-static PROCESS_COMMIT: AtomicU64 = AtomicU64::new(0);
-static PROCESS_WORKING_SET: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u8)]
-pub(crate) enum Tier {
-    Relaxed = 0,
-    Moderate = 1,
-    High = 2,
-    Critical = 3,
-}
-
-impl Tier {
-    fn from_u8(v: u8) -> Self {
-        match v {
-            0 => Self::Relaxed,
-            1 => Self::Moderate,
-            2 => Self::High,
-            _ => Self::Critical,
-        }
-    }
-}
-
-pub(crate) fn unified_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_UNIFIED_MEMORY").is_none_or(|v| v != "0"))
-}
-
-fn memory_status() -> Option<MEMORYSTATUSEX> {
+pub(crate) fn memory_status() -> Option<MEMORYSTATUSEX> {
     // SAFETY: the API initializes the fields of a correctly sized structure.
     let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status)
 }
 
-fn process_memory_counters() -> (u64, u64) {
-    let mut c = PROCESS_MEMORY_COUNTERS {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: querying our own process with a sized counter struct.
-    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut c, c.cb) } != 0 {
-        (c.WorkingSetSize as u64, c.PagefileUsage as u64)
-    } else {
-        (0, 0)
+/// What is left to commit, as the layer's decisions count it: what is left
+/// under the system's commit limit now, plus what its pagefiles may still
+/// grow by ([`commit_growth`]).
+fn available_commit(status: &MEMORYSTATUSEX) -> u64 {
+    status.ullAvailPageFile.saturating_add(commit_growth(status))
+}
+
+/// How much more the system's commit limit can grow: Windows grows a
+/// system-managed pagefile (the default) when commit reaches the limit, up to
+/// three times the RAM (at least 4 GB) and an eighth of its volume, and a
+/// custom one up to its maximum. Counting only the limit of the moment, the
+/// layer declared "host memory pressure" with 0.9 GB left to commit while 23
+/// GB of RAM was free (RTX 5070 Ti PC, 61.6 GB RAM, a 7.9 GB system-managed
+/// pagefile that Windows grew to 13 GB in the same run), and then held
+/// texture uploads to 16 MB a frame (textures late) and swept
+/// every 1.5 s (stutter). What a pagefile can still grow by is also held to
+/// the free space of its volume, less 8 GB. Read from `HKLM\SYSTEM\
+/// CurrentControlSet\Control\Session Manager\Memory Management\PagingFiles`;
+/// the free space is looked at again every 5 s.
+/// `VICTORY_COMMIT_GROWTH=0`: the limit of the moment alone, as before.
+fn commit_growth(status: &MEMORYSTATUSEX) -> u64 {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("VICTORY_COMMIT_GROWTH").is_some_and(|v| v == "0")) {
+        return 0;
     }
+    static FILES: OnceLock<Vec<Pagefile>> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let files = pagefiles();
+        let said: Vec<String> = files
+            .iter()
+            .map(|f| match f.max_mb {
+                Some(mb) => format!("{} up to {mb} MB", f.root),
+                None => format!("{} system-managed", f.root),
+            })
+            .collect();
+        tracing::info!(
+            pagefiles = ?said,
+            commit_limit_mib = status.ullTotalPageFile >> 20,
+            "pagefiles: commit can grow beyond the limit of the moment (VICTORY_COMMIT_GROWTH=0: not counted)"
+        );
+        files
+    });
+    if files.is_empty() {
+        return 0;
+    }
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static GROWTH: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::coarse_ms();
+    let next = NEXT.load(Ordering::Relaxed);
+    if now >= next && NEXT.compare_exchange(next, now.saturating_add(5000), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+        // The pagefiles' size now: the commit limit less the RAM (near enough).
+        let size_now = status.ullTotalPageFile.saturating_sub(status.ullTotalPhys);
+        let mut most = 0u64;
+        let mut room = 0u64;
+        let mut roots: Vec<&str> = Vec::new();
+        for file in files {
+            let Some((total, free)) = volume_space(&file.root) else { continue };
+            most += match file.max_mb {
+                Some(mb) => mb * MIB,
+                None => (3 * status.ullTotalPhys).max(4 * GIB).min(total / 8),
+            };
+            if !roots.contains(&file.root.as_str()) {
+                roots.push(&file.root);
+                room += free.saturating_sub(8 * GIB);
+            }
+        }
+        GROWTH.store(most.saturating_sub(size_now).min(room), Ordering::Relaxed);
+    }
+    GROWTH.load(Ordering::Relaxed)
+}
+
+/// A pagefile of the system's: its volume (`C:\`) and its largest size in MB
+/// (`None`: system-managed).
+struct Pagefile {
+    root: String,
+    max_mb: Option<u64>,
+}
+
+/// The system's pagefiles, from the registry (empty if it cannot be read).
+fn pagefiles() -> Vec<Pagefile> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
+    let value = wide("PagingFiles");
+    let mut bytes = 0u32;
+    // SAFETY: a size query, then the read into a buffer of that size.
+    let sized = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_MULTI_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if sized != 0 || bytes == 0 {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u16; (bytes as usize).div_ceil(2)];
+    // SAFETY: as above; the buffer holds `bytes` bytes.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_MULTI_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
+    };
+    if read != 0 {
+        return Vec::new();
+    }
+    let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    let len = (bytes as usize / 2).min(buffer.len());
+    String::from_utf16_lossy(&buffer[..len]).split('\0').filter_map(|entry| parse_pagefile(entry, &system_drive)).collect()
+}
+
+/// One `PagingFiles` entry: `<path> [<initial MB> <max MB>]`. No sizes, or a
+/// maximum of 0: system-managed; `?:\pagefile.sys`: managed automatically,
+/// on the system drive.
+fn parse_pagefile(entry: &str, system_drive: &str) -> Option<Pagefile> {
+    let mut parts = entry.split_whitespace();
+    let path = parts.next()?;
+    let drive = path.get(..2).filter(|d| d.ends_with(':'))?;
+    let drive = if drive.starts_with('?') { system_drive.get(..2)? } else { drive };
+    let sizes: Vec<u64> = parts.filter_map(|p| p.parse().ok()).collect();
+    let max_mb = match sizes.as_slice() {
+        [_, max] if *max > 0 => Some(*max),
+        _ => None,
+    };
+    Some(Pagefile { root: format!(r"{}\", drive.to_ascii_uppercase()), max_mb })
+}
+
+/// A volume's size and its free space, in bytes.
+fn volume_space(root: &str) -> Option<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+    let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    // SAFETY: a path and three out-values of ours.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) } != 0;
+    ok.then_some((total, free))
 }
 
 // The texture sweep may run for seconds inside a single submitted frame.
@@ -97,9 +197,28 @@ fn sample_commit(now: u64) -> u64 {
             .is_ok()
         && let Some(status) = memory_status()
     {
-        AVAILABLE_COMMIT.store(status.ullAvailPageFile, Ordering::Relaxed);
+        AVAILABLE_COMMIT.store(available_commit(&status), Ordering::Relaxed);
     }
     AVAILABLE_COMMIT.load(Ordering::Relaxed)
+}
+
+/// Whether the shared GPU memory budget is under 10 GiB (7.2 GB on a
+/// 16 GB PC) and card memory can be mapped by the CPU. Then windows and sends
+/// default to card memory (`VICTORY_WINDOWS_BAR_MB=4096`, `VICTORY_SEND_BAR=1`).
+pub(crate) fn shared_is_small() -> bool {
+    static SMALL: OnceLock<bool> = OnceLock::new();
+    *SMALL.get_or_init(|| {
+        let Some(host) = crate::host::host() else { return false };
+        let small = host.video_memory().is_some_and(|[_, _, budget, _]| small_budget(budget)) && host.mapped_card_memory();
+        if small {
+            tracing::info!("small shared GPU memory budget: windows and sends go to card memory (VICTORY_WINDOWS_BAR_MB=0, VICTORY_SEND_BAR=0 to opt out)");
+        }
+        small
+    })
+}
+
+fn small_budget(budget: u64) -> bool {
+    budget != 0 && budget < 10 * GIB
 }
 
 fn has_upload_reserve(commit: u64, bake: bool) -> bool {
@@ -142,6 +261,31 @@ pub(crate) fn limited_host_ram() -> bool {
     *LIMITED.get_or_init(|| memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB))
 }
 
+/// PCs with under 24 GiB of RAM. Windows lets a card share at most half the
+/// RAM, and the L0 caches of ours — the pools of upload and shared buffers,
+/// the submission send spares, the buffers made ahead — add up past what is
+/// left over for the game there: a 16 GB PC reached the 8 GiB shared cap in
+/// ~95 s of world load and died on a host command list (`0x8007000E`,
+/// issue #1520; the launcher's auto cap for them, 85a529b, was lost when the
+/// script became a shim). Every default sized by this keeps its switch, and
+/// an explicit switch decides as before. RAM that cannot be read is not
+/// small: nothing is scaled then, as the launcher did before.
+pub(crate) fn small_host_ram() -> bool {
+    static SMALL: OnceLock<bool> = OnceLock::new();
+    *SMALL.get_or_init(|| memory_status().is_some_and(|s| s.ullTotalPhys < 24 * GIB))
+}
+
+/// The default of a switch whose size follows [`small_host_ram`]: the value
+/// read decides when given, else the small host's value or the large one's.
+pub(crate) fn scaled_default(found: Option<u64>, small: u64, large: u64) -> u64 {
+    scaled_default_with(small_host_ram(), found, small, large)
+}
+
+/// [`scaled_default`] with the host size a parameter, so a test can replay it.
+fn scaled_default_with(small_ram: bool, found: Option<u64>, small: u64, large: u64) -> u64 {
+    found.unwrap_or(if small_ram { small } else { large })
+}
+
 fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     if was {
         physical < 5 * GIB || commit < 6 * GIB
@@ -152,72 +296,9 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
-    refresh_unified(None, 0);
-}
-
-/// Refreshes both DRAM (host physical/commit + process commit/working set)
-/// and VRAM (local budget/use + DXGI non-local shared spillover).
-pub(crate) fn refresh_unified(video_memory: Option<[u64; 4]>, texture_pool_free: u64) {
-    let (working, commit_used) = process_memory_counters();
-    if working > 0 {
-        PROCESS_WORKING_SET.store(working, Ordering::Relaxed);
-    }
-    if commit_used > 0 {
-        PROCESS_COMMIT.store(commit_used, Ordering::Relaxed);
-    }
-    if let Some([budget, used, _, shared]) = video_memory {
-        SHARED_SPILL.store(shared, Ordering::Relaxed);
-        let prev_vram = Tier::from_u8(VRAM_TIER.load(Ordering::Relaxed));
-        let next_vram = assess_vram_tier(budget, used, shared, texture_pool_free);
-        if next_vram != prev_vram {
-            VRAM_TIER.store(next_vram as u8, Ordering::Relaxed);
-            if next_vram >= Tier::High {
-                tracing::warn!(
-                    frame = crate::frame::current(),
-                    vram_budget_mib = budget >> 20,
-                    vram_used_mib = used >> 20,
-                    shared_spill_mib = shared >> 20,
-                    pool_free_mib = texture_pool_free >> 20,
-                    tier = ?next_vram,
-                    "unified memory: VRAM/shared pressure elevated; trimming pools and pausing speculative uploads"
-                );
-            } else if prev_vram >= Tier::High {
-                tracing::info!(
-                    vram_used_mib = used >> 20,
-                    shared_spill_mib = shared >> 20,
-                    tier = ?next_vram,
-                    "unified memory: VRAM/shared pressure eased"
-                );
-            }
-        }
-    }
     let Some(status) = memory_status() else { return };
-    let (physical, commit) = (status.ullAvailPhys, status.ullAvailPageFile);
+    let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
-    let oom = crate::host::coarse_ms() < RETRY_UPLOAD_AT.load(Ordering::Relaxed);
-    let prev_dram = Tier::from_u8(DRAM_TIER.load(Ordering::Relaxed));
-    let next_dram = assess_dram_tier(status.ullTotalPhys, physical, commit, commit_used, oom);
-    if next_dram != prev_dram {
-        DRAM_TIER.store(next_dram as u8, Ordering::Relaxed);
-        if next_dram >= Tier::High {
-            tracing::warn!(
-                frame = crate::frame::current(),
-                physical_free_mib = physical >> 20,
-                available_commit_mib = commit >> 20,
-                process_commit_mib = commit_used >> 20,
-                process_ws_mib = working >> 20,
-                tier = ?next_dram,
-                "unified memory: DRAM pressure elevated; releasing idle caches and trimming allocators"
-            );
-        } else if prev_dram >= Tier::High {
-            tracing::info!(
-                physical_free_mib = physical >> 20,
-                process_commit_mib = commit_used >> 20,
-                tier = ?next_dram,
-                "unified memory: DRAM pressure eased"
-            );
-        }
-    }
     let was = pressured();
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {
@@ -245,205 +326,53 @@ pub(crate) fn headroom() -> Option<u64> {
     (bytes != u64::MAX).then_some(bytes)
 }
 
+/// The PC's memory free now, in bytes (0 if Windows does not say).
+pub(crate) fn physical_free() -> u64 {
+    memory_status().map_or(0, |s| s.ullAvailPhys)
+}
+
 pub(crate) fn pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
 }
 
-pub(crate) fn vram_tier() -> Tier {
-    if unified_enabled() {
-        Tier::from_u8(VRAM_TIER.load(Ordering::Relaxed))
+/// How long host copies of placed textures whose title memory is no longer
+/// mapped may stay cached, when the PC's own memory is tight: 5 s below a
+/// quarter of RAM (at most 16 GiB left), 1 s below 8 GiB. `None`: enough
+/// host memory, keep the card's 10-minute rule.
+///
+/// The card's rule ([`crate::host::vram_keep_below`]) only looks at VRAM;
+/// on a 64 GB host with 14 GB left it kept 12.8 GB of host textures, 5.2 GB
+/// of them for title memory that was unmapped. Only unmapped copies are
+/// taken, so mapped, hot textures keep the full cache.
+/// `VICTORY_HOST_TEXTURE_SWEEP=0` restores the card-only rule.
+pub(crate) fn host_texture_idle_ms() -> Option<u64> {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
+        return None;
+    }
+    host_texture_idle_for(headroom()?, total_physical())
+}
+
+pub(crate) fn host_room_low() -> bool {
+    host_texture_idle_ms().is_some()
+}
+
+fn total_physical() -> u64 {
+    static TOTAL: OnceLock<u64> = OnceLock::new();
+    *TOTAL.get_or_init(|| memory_status().map_or(0, |s| s.ullTotalPhys))
+}
+
+fn host_texture_idle_for(head: u64, total: u64) -> Option<u64> {
+    if total == 0 {
+        return None;
+    }
+    let line = (total / 4).min(16 * GIB);
+    if head < 8 * GIB {
+        Some(1_000)
+    } else if head < line {
+        Some(5_000)
     } else {
-        Tier::Relaxed
-    }
-}
-
-pub(crate) fn dram_tier() -> Tier {
-    if unified_enabled() {
-        Tier::from_u8(DRAM_TIER.load(Ordering::Relaxed))
-    } else {
-        Tier::Relaxed
-    }
-}
-
-pub(crate) fn combined_tier() -> Tier {
-    vram_tier().max(dram_tier())
-}
-
-pub(crate) fn shared_spill_bytes() -> u64 {
-    SHARED_SPILL.load(Ordering::Relaxed)
-}
-
-/// Non-local DXGI memory beyond the baseline OS/swapchain overhead counts directly as
-/// VRAM spillover eating PC DRAM over PCIe.
-pub(crate) fn shared_overage(shared_used: u64) -> u64 {
-    shared_used.saturating_sub(SHARED_BASELINE)
-}
-
-/// Non-local DXGI memory counts as VRAM spillover only once local VRAM usage
-/// nears saturation (>= 85% of local budget). Below that threshold, non-local
-/// usage reflects intentional L0 write-back shadows, staging, and upload buffers
-/// on discrete GPUs rather than WDDM VRAM overflow.
-pub(crate) fn effective_vram_used(local_budget: u64, local_used: u64, shared_used: u64, texture_pool_free: u64) -> u64 {
-    let net_local = local_used.saturating_sub(texture_pool_free);
-    let spill = if local_budget > 0 && u128::from(local_used) * 100 >= u128::from(local_budget) * 85 {
-        shared_overage(shared_used)
-    } else {
-        0
-    };
-    net_local.saturating_add(spill)
-}
-
-pub(crate) fn assess_vram_tier(local_budget: u64, local_used: u64, shared_used: u64, texture_pool_free: u64) -> Tier {
-    if local_budget == 0 {
-        return Tier::Relaxed;
-    }
-    let effective = effective_vram_used(local_budget, local_used, shared_used, texture_pool_free);
-    let pct = (u128::from(effective) * 100 / u128::from(local_budget)) as u64;
-    let local_pct = (u128::from(local_used) * 100 / u128::from(local_budget)) as u64;
-    let spilling = local_pct >= 85 && shared_overage(shared_used) >= 512 * MIB;
-    if local_pct >= 96 || pct >= 95 || (spilling && shared_used >= 2 * GIB) {
-        Tier::Critical
-    } else if local_pct >= 90 || pct >= 88 || spilling {
-        Tier::High
-    } else if local_pct >= 82 || pct >= 82 {
-        Tier::Moderate
-    } else {
-        Tier::Relaxed
-    }
-}
-
-pub(crate) fn assess_dram_tier(total_phys: u64, avail_phys: u64, avail_commit: u64, process_commit: u64, oom: bool) -> Tier {
-    let commit_pct = if total_phys > 0 {
-        (u128::from(process_commit) * 100 / u128::from(total_phys)) as u64
-    } else {
-        0
-    };
-    if oom || avail_phys < 1536 * MIB || avail_commit < 2048 * MIB {
-        Tier::Critical
-    } else if avail_phys < 3072 * MIB || avail_commit < 4096 * MIB || (commit_pct >= 88 && avail_phys < 5120 * MIB) {
-        Tier::High
-    } else if avail_phys < 5120 * MIB || avail_commit < 6144 * MIB || commit_pct >= 72 {
-        Tier::Moderate
-    } else {
-        Tier::Relaxed
-    }
-}
-
-// Reduce spare VRAM blocks to prevent hoarding during transitions
-pub(crate) fn spare_vram_blocks(vram: Tier) -> usize {
-    match vram {
-        Tier::Relaxed => 6,   // Was 16. 6 blocks * 64MB = 384MB spare.
-        Tier::Moderate => 4,  // Was 10
-        Tier::High => 2,      // Was 6
-        Tier::Critical => 1,  // Was 2
-    }
-}
-
-pub(crate) fn spare_staging_blocks(dram: Tier, vram: Tier) -> usize {
-    let effective = dram.max(if vram >= Tier::High { Tier::Moderate } else { Tier::Relaxed });
-    match effective {
-        Tier::Relaxed => 2,    // REDUCED from 4. Saves ~1GB of System RAM.
-        Tier::Moderate => 1,
-        Tier::High | Tier::Critical => 0, // Free staging buffers immediately under pressure
-    }
-}
-
-pub(crate) fn scratch_limit_bytes(dram: Tier) -> u64 {
-    match dram {
-        Tier::Relaxed => 160 * MIB,
-        Tier::Moderate => 96 * MIB,
-        Tier::High => 48 * MIB,
-        Tier::Critical => 24 * MIB,
-    }
-}
-
-pub(crate) fn idle_list_limits(dram: Tier) -> (usize, u64, u64) {
-    match dram {
-        Tier::Relaxed => (768, 320 * MIB, 20_000),
-        Tier::Moderate => (512, 224 * MIB, 15_000),
-        Tier::High => (384, 160 * MIB, 8_000),
-        Tier::Critical => (192, 64 * MIB, 3_000),
-    }
-}
-
-pub(crate) fn snapshot_limits(dram: Tier) -> (usize, usize) {
-    match dram {
-        Tier::Relaxed => (4, (192 * MIB) as usize),
-        Tier::Moderate => (3, (128 * MIB) as usize),
-        Tier::High => (2, (64 * MIB) as usize),
-        Tier::Critical => (1, (32 * MIB) as usize),
-    }
-}
-
-pub(crate) fn ahead_limits(dram: Tier, vram: Tier) -> (usize, usize) {
-    let shared = match dram {
-        Tier::Relaxed => 512,
-        Tier::Moderate => 256,
-        Tier::High => 128,
-        Tier::Critical => 32,
-    };
-    let card = match vram {
-        Tier::Relaxed => 512,
-        Tier::Moderate => 256,
-        Tier::High => 128,
-        Tier::Critical => 32,
-    };
-    (shared, card)
-}
-
-pub(crate) fn staging_idle_ms(dram: Tier, vram: Tier) -> u64 {
-    let effective = dram.max(if vram == Tier::Critical { Tier::High } else { Tier::Relaxed });
-    match effective {
-        Tier::Relaxed => 2000, // Was 15,000
-        Tier::Moderate => 1000, // Was 8,000
-        Tier::High => 500,     // Was 4,000
-        Tier::Critical => 0,   // Was 2,000
-    }
-}
-
-
-
-pub(crate) fn shadow_idle_ms(dram: Tier) -> u64 {
-    match dram {
-        Tier::Relaxed => 15_000,
-        Tier::Moderate => 8_000,
-        Tier::High => 4_000,
-        Tier::Critical => 2_000,
-    }
-}
-
-pub(crate) fn allocator_trim_secs(dram: Tier) -> u64 {
-    match dram {
-        Tier::Relaxed => 60,
-        Tier::Moderate => 45,
-        Tier::High => 25,
-        Tier::Critical => 10,
-    }
-}
-
-/// Adjusts the target texture ceiling dynamically when VRAM is spilling into
-/// shared DRAM or host DRAM headroom is tight, while preserving `base_line` in relaxed state.
-pub(crate) fn effective_texture_room_line(budget: u64, base_line: u64, vram: Tier, dram: Tier) -> u64 {
-    if budget == 0 {
-        return base_line;
-    }
-    let effective = vram.max(if dram >= Tier::High { Tier::Moderate } else { Tier::Relaxed });
-    // Keep headroom below DXGI budget without starving nearby texture uploads.
-    let (cap_pct, vram_cap) = match effective {
-        Tier::Relaxed => (82, 10 * GIB),
-        Tier::Moderate => (76, 9 * GIB),
-        Tier::High => (70, 8 * GIB),
-        Tier::Critical => (64, 7 * GIB),
-    };
-    let cap = budget / 100 * cap_pct;
-    let floor = (budget / 100 * 35).min(vram_cap);
-    base_line.min(cap).min(vram_cap).max(floor)
-}
-pub(crate) fn coordinated_prefetch_limit(base_bytes: u64, vram: Tier, dram: Tier, _staging: u64) -> u64 {
-    match vram.max(dram) {
-        Tier::Critical => base_bytes.min(16 * MIB),
-        Tier::High => base_bytes.min(64 * MIB),
-        Tier::Moderate | Tier::Relaxed => base_bytes,
+        None
     }
 }
 
@@ -451,31 +380,35 @@ pub(crate) fn coordinated_prefetch_limit(base_bytes: u64, vram: Tier, dram: Tier
 /// just failed with `E_OUTOFMEMORY`, requiring emergency throttling.
 pub(crate) fn critical_commit() -> bool {
     let now = crate::host::coarse_ms();
-    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed)
-        || sample_commit(now) < 1536 * MIB
-        || dram_tier() == Tier::Critical
+    now < RETRY_UPLOAD_AT.load(Ordering::Relaxed) || sample_commit(now) < 1536 * MIB
 }
 
 /// A soft per-frame admission limit. A single texture can cross it. The
 /// queue retains unserved slots so they can be retried on later frames.
 pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited: bool, staging: u64) -> u64 {
-    let limit = if critical {
+    if critical {
         bytes.min(16 << 20)
     } else if pressure || (limited && staging >= GIB) {
         bytes.min(64 << 20)
     } else {
         bytes
-    };
-    if unified_enabled() {
-        coordinated_prefetch_limit(limit, vram_tier(), dram_tier(), staging)
-    } else {
-        limit
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pagefile_entries_say_their_volume_and_largest_size() {
+        let f = parse_pagefile(r"?:\pagefile.sys", "C:").unwrap();
+        assert_eq!((f.root.as_str(), f.max_mb), (r"C:\", None));
+        let f = parse_pagefile(r"d:\pagefile.sys 0 0", "C:").unwrap();
+        assert_eq!((f.root.as_str(), f.max_mb), (r"D:\", None));
+        let f = parse_pagefile(r"C:\pagefile.sys 16384 49152", "C:").unwrap();
+        assert_eq!((f.root.as_str(), f.max_mb), (r"C:\", Some(49152)));
+        assert!(parse_pagefile("", "C:").is_none());
+    }
 
     #[test]
     fn bake_and_lookahead_leave_room_for_live_game_allocations() {
@@ -490,6 +423,13 @@ mod tests {
             assert_eq!(has_upload_reserve(commit, false), lookahead);
             assert_eq!(has_growth_reserve(commit, false), growth);
         }
+    }
+
+    #[test]
+    fn a_budget_of_a_16_gb_pc_is_small_and_one_of_32_is_not() {
+        assert!(small_budget(7224 * MIB));
+        assert!(!small_budget(16 * GIB));
+        assert!(!small_budget(0), "no answer is not a small budget");
     }
 
     #[test]
@@ -515,43 +455,25 @@ mod tests {
     }
 
     #[test]
-    fn unified_vram_tier_accounts_for_shared_spillover_and_reclaimable_pool() {
-        let budget = 14 * GIB;
-        // 7.3 GiB used locally with 4.2 GiB L0 shared buffers (NOT spilling yet) -> Relaxed
-        assert_eq!(assess_vram_tier(budget, 7300 * MIB, 4290 * MIB, 600 * MIB), Tier::Relaxed);
-        // 12.2 GiB local (85.1%) + 5.0 GiB DXGI shared spillover -> Critical
-        assert_eq!(assess_vram_tier(budget, 12200 * MIB, 5 * GIB, 0), Tier::Critical);
-        // 12.2 GiB local (85.1%) + 1.0 GiB shared spillover -> High
-        assert_eq!(assess_vram_tier(budget, 12200 * MIB, 1024 * MIB, 0), Tier::High);
-        // 11.9 GiB local (83%) -> Moderate
-        assert_eq!(assess_vram_tier(budget, 11900 * MIB, 256 * MIB, 0), Tier::Moderate);
+    fn host_texture_idle_follows_host_commit_not_only_the_card() {
+        assert_eq!(host_texture_idle_for(20 * GIB, 64 * GIB), None);
+        assert_eq!(host_texture_idle_for(16 * GIB, 64 * GIB), None);
+        assert_eq!(host_texture_idle_for(15 * GIB, 64 * GIB), Some(5_000));
+        assert_eq!(host_texture_idle_for(8 * GIB, 64 * GIB), Some(5_000));
+        assert_eq!(host_texture_idle_for(7 * GIB, 64 * GIB), Some(1_000));
+        assert_eq!(host_texture_idle_for(9 * GIB, 32 * GIB), None);
+        assert_eq!(host_texture_idle_for(7 * GIB, 32 * GIB), Some(1_000));
+        assert_eq!(host_texture_idle_for(GIB, 0), None);
     }
 
     #[test]
-    fn unified_dram_tier_tracks_process_commit_and_physical_headroom() {
-        let total = 32 * GIB;
-        assert_eq!(assess_dram_tier(total, 16 * GIB, 20 * GIB, 8 * GIB, false), Tier::Relaxed);
-        // 23 GiB process commit with 24 GiB commit headroom stays Moderate (does NOT thrash into Critical)
-        assert_eq!(assess_dram_tier(total, 4 * GIB, 24 * GIB, 23 * GIB, false), Tier::Moderate);
-        // Low physical RAM (< 3 GiB) enters High
-        assert_eq!(assess_dram_tier(total, 2600 * MIB, 12 * GIB, 23 * GIB, false), Tier::High);
-        // OOM or < 1.5 GiB physical / < 2 GiB commit enters Critical
-        assert_eq!(assess_dram_tier(total, 1024 * MIB, 10 * GIB, 8 * GIB, false), Tier::Critical);
-        assert_eq!(assess_dram_tier(total, 16 * GIB, 20 * GIB, 8 * GIB, true), Tier::Critical);
-    }
-
-    #[test]
-    fn unified_room_line_and_budgets_tighten_smoothly() {
-        let budget = 14 * GIB;
-        let base = budget / 100 * 90;
-        let relaxed = effective_texture_room_line(budget, base, Tier::Relaxed, Tier::Relaxed);
-        let high = effective_texture_room_line(budget, base, Tier::High, Tier::Relaxed);
-        let crit = effective_texture_room_line(budget, base, Tier::Critical, Tier::Critical);
-        assert!(relaxed <= budget / 100 * 82);
-        assert!(high < relaxed);
-        assert!(crit < high && crit >= budget / 100 * 35);
-        assert!(spare_vram_blocks(Tier::Relaxed) > spare_vram_blocks(Tier::High));
-        assert!(spare_staging_blocks(Tier::Relaxed, Tier::Relaxed) > spare_staging_blocks(Tier::High, Tier::High));
-        assert!(staging_idle_ms(Tier::Relaxed, Tier::Relaxed) > staging_idle_ms(Tier::High, Tier::High));
+    fn a_scaled_default_takes_the_switch_and_falls_back_by_host_size() {
+        // An explicit value decides on any host, 0 included.
+        assert_eq!(scaled_default_with(true, Some(0), 128, 1024), 0);
+        assert_eq!(scaled_default_with(false, Some(7), 128, 1024), 7);
+        // Unset: the small host's value under 24 GiB of RAM, the large one's on
+        // bigger machines.
+        assert_eq!(scaled_default_with(true, None, 128, 1024), 128);
+        assert_eq!(scaled_default_with(false, None, 128, 1024), 1024);
     }
 }
